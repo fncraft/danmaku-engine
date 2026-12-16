@@ -43,7 +43,7 @@ pub enum Movement {
 pub struct BossPhase {
     /// Localisation key of the attack's name. Named attacks are the
     /// equivalent of spell cards; unnamed phases are ordinary attacks.
-    pub name: Option<&'static str>,
+    pub name: Option<String>,
     pub health: u32,
     pub timeout: DurationTicks,
     pub pattern: PatternId,
@@ -55,8 +55,8 @@ pub struct BossPhase {
 #[derive(Clone, Debug)]
 pub struct BossDef {
     /// Localisation keys.
-    pub name: &'static str,
-    pub title: &'static str,
+    pub name: String,
+    pub title: String,
     pub home: Vec2Fx,
     pub radius: Fixed,
     pub phases: Vec<BossPhase>,
@@ -327,8 +327,8 @@ mod tests {
             capture_bonus: 0,
         };
         Arc::new(BossDef {
-            name: "boss",
-            title: "boss.title",
+            name: "boss".into(),
+            title: "boss.title".into(),
             home: Vec2Fx::from_ints(360, 200),
             radius: Fixed::from_int(30),
             phases: vec![phase(10), phase(20)],

@@ -1,0 +1,478 @@
+[
+  {
+    "op": "game",
+    "subtitle": "A runway full of stars",
+    "title": "Night Shift"
+  },
+  {
+    "bomb_ticks": 150,
+    "bombs": 2,
+    "focus_speed": 145,
+    "graze_points": 75,
+    "hitbox": 4,
+    "lives": 4,
+    "op": "player",
+    "shot_interval": 6,
+    "speed": 360
+  },
+  {
+    "angle": -12,
+    "focus_angle": -2,
+    "focus_x": -8,
+    "op": "weapon",
+    "x": -14
+  },
+  {
+    "angle": 0,
+    "focus_angle": 0,
+    "focus_x": 0,
+    "op": "weapon",
+    "x": 0
+  },
+  {
+    "angle": 12,
+    "focus_angle": 2,
+    "focus_x": 8,
+    "op": "weapon",
+    "x": 14
+  },
+  {
+    "bombs": 1,
+    "event": "graze",
+    "every": 20,
+    "op": "reaction",
+    "points": 1000
+  },
+  {
+    "event": "miss",
+    "op": "reaction",
+    "shield": 300
+  },
+  {
+    "drops": 2,
+    "health": 22,
+    "name": "lantern",
+    "op": "enemy",
+    "pattern": "echo",
+    "radius": 16,
+    "score": 750
+  },
+  {
+    "name": "pinwheel",
+    "op": "pattern"
+  },
+  {
+    "angle": 0,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 12,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 24,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 36,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 48,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 60,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 72,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 84,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 96,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 108,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 120,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 132,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 144,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 156,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 168,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 180,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 192,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 204,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 216,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 228,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 240,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 252,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 264,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 276,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 288,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 300,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 312,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 324,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 336,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "angle": 348,
+    "count": 6,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 155,
+    "sprite": 1,
+    "wait": 12
+  },
+  {
+    "name": "echo",
+    "op": "pattern"
+  },
+  {
+    "aimed": true,
+    "count": 5,
+    "op": "shot",
+    "shape": "fan",
+    "speed": 210,
+    "spread": 48,
+    "sprite": 2,
+    "wait": 72
+  },
+  {
+    "count": 16,
+    "curve": 22,
+    "op": "shot",
+    "shape": "ring",
+    "speed": 145,
+    "sprite": 0,
+    "wait": 96
+  },
+  {
+    "op": "stage",
+    "subtitle": "Runway 04",
+    "title": "Night Shift"
+  },
+  {
+    "op": "say",
+    "portrait": "pip.png",
+    "side": "left",
+    "speaker": "Pip",
+    "speed": 30,
+    "text": "Tower, I have a light on the runway."
+  },
+  {
+    "op": "say",
+    "portrait": "lux.png",
+    "side": "right",
+    "speaker": "Lux",
+    "speed": 24,
+    "text": "Just one? Give me a second."
+  },
+  {
+    "hold": 140,
+    "kind": "lantern",
+    "op": "wave",
+    "to_y": 150,
+    "travel": 80,
+    "x": 180,
+    "y": -20
+  },
+  {
+    "op": "wait",
+    "ticks": 42
+  },
+  {
+    "hold": 140,
+    "kind": "lantern",
+    "op": "wave",
+    "to_y": 150,
+    "travel": 80,
+    "x": 300,
+    "y": -20
+  },
+  {
+    "op": "wait",
+    "ticks": 42
+  },
+  {
+    "hold": 140,
+    "kind": "lantern",
+    "op": "wave",
+    "to_y": 150,
+    "travel": 80,
+    "x": 420,
+    "y": -20
+  },
+  {
+    "op": "wait",
+    "ticks": 42
+  },
+  {
+    "hold": 140,
+    "kind": "lantern",
+    "op": "wave",
+    "to_y": 150,
+    "travel": 80,
+    "x": 540,
+    "y": -20
+  },
+  {
+    "op": "wait",
+    "ticks": 42
+  },
+  {
+    "op": "clear"
+  },
+  {
+    "op": "say",
+    "portrait": "pip.png",
+    "side": "left",
+    "speaker": "Pip",
+    "speed": 30,
+    "text": "That's plenty. You can stop now."
+  },
+  {
+    "op": "say",
+    "portrait": "lux.png",
+    "side": "right",
+    "speaker": "Lux",
+    "speed": 24,
+    "text": "But you haven't seen the landing lights!"
+  },
+  {
+    "name": "Lux",
+    "op": "boss"
+  },
+  {
+    "health": 450,
+    "op": "phase",
+    "pattern": "pinwheel",
+    "seconds": 18,
+    "sway": 80
+  },
+  {
+    "health": 500,
+    "name": "Landing Lights",
+    "op": "phase",
+    "pattern": "echo",
+    "seconds": 20
+  },
+  {
+    "op": "say",
+    "portrait": "pip.png",
+    "side": "left",
+    "speaker": "Pip",
+    "speed": 30,
+    "text": "Clear to land."
+  },
+  {
+    "op": "end"
+  }
+]

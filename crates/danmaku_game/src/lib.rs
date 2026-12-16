@@ -27,6 +27,7 @@
 //!
 //! ```
 //! use danmaku::{BulletTemplate, Layer, SpriteId};
+//! use danmaku_game::dialogue::Line;
 //! use danmaku_game::boss::{BossDef, BossPhase, Movement};
 //! use danmaku_game::pattern::{PatternLibrary, Shot};
 //! use danmaku_game::stage::{BossFn, StageDef, StageEvent, StageFn};
@@ -39,8 +40,8 @@
 //!
 //! fn boss(lib: &PatternLibrary, _: Difficulty) -> BossDef {
 //!     BossDef {
-//!         name: "boss",
-//!         title: "boss.title",
+//!         name: "boss".into(),
+//!         title: "boss.title".into(),
 //!         home: Vec2Fx::from_ints(360, 200),
 //!         radius: Fixed::from_int(30),
 //!         phases: vec![BossPhase {
@@ -55,11 +56,16 @@
 //!     }
 //! }
 //!
+//! const INTRO: &[Line] = &[Line::new("Pilot", "Here they come!")];
 //! fn stage() -> StageDef {
 //!     StageDef {
-//!         title: "stage",
-//!         subtitle: "",
-//!         timeline: vec![(0, StageEvent::Boss(boss)), (0, StageEvent::End)],
+//!         title: "stage".into(),
+//!         subtitle: "".into(),
+//!         timeline: vec![
+//!             (0, StageEvent::Dialogue(INTRO)),
+//!             (0, StageEvent::Boss(boss)),
+//!             (0, StageEvent::End),
+//!         ],
 //!     }
 //! }
 //!
@@ -95,6 +101,14 @@
 //! }
 //!
 //! let mut run = Run::<Minimal>::new(&RunConfig::default());
+//! run.tick(InputFrame::NONE);
+//! run.tick(InputFrame::SHOOT); // reveal
+//! run.tick(InputFrame::SHOOT); // holding does not dismiss
+//! assert!(run.dialogue.as_ref().unwrap().complete());
+//! assert!(run.boss.is_none());
+//! run.tick(InputFrame::NONE);
+//! run.tick(InputFrame::SHOOT); // dismiss
+//! assert!(run.dialogue.is_none());
 //! for _ in 0..600 {
 //!     run.tick(InputFrame::SHOOT);
 //! }
@@ -102,6 +116,7 @@
 //! ```
 
 pub mod boss;
+pub mod dialogue;
 pub mod difficulty;
 pub mod enemy;
 pub mod input;

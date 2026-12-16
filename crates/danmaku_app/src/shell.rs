@@ -196,6 +196,9 @@ pub trait App: 'static {
     /// The renderer exists: upload the atlas and backdrops.
     fn started(&mut self, renderer: &mut Renderer);
 
+    /// Upload pending asset changes after update, before drawing.
+    fn prepare_assets(&mut self, _renderer: &mut Renderer) {}
+
     /// Advance by `ctx.ticks` ticks (or run menus).
     fn update(&mut self, ctx: &mut FrameContext);
 
@@ -448,6 +451,7 @@ impl<A: App> Shell<A> {
         if screenshot || self.recorder.is_some() {
             running.renderer.request_capture();
         }
+        self.app.prepare_assets(&mut running.renderer);
         running.renderer.render(&self.app.draw(&ctx));
         if quit {
             self.quit = true;

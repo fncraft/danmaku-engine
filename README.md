@@ -24,6 +24,38 @@ natively or in the browser.
 Built for and extracted from
 [İSTANBUL ~ The City That Forgot the Dawn](https://github.com/fncraft/istanbul).
 
+## Make a game in Lua
+
+Build the runner once, then use it to create and play a project.
+
+```sh
+cargo build -p starfall
+./target/debug/starfall --new mygame
+./target/debug/starfall --game mygame
+```
+
+Edit **mygame/setup.lua** for player movement, weapons, bomb and graze
+rewards, enemies and attack patterns. Edit **mygame/main.lua** for
+dialogue, portraits, waves, bosses and stages. Save and press **R** to
+reload. The runner includes Lua 5.4.
+
+- [Build your first Lua stage](docs/lua/README.md) with a complete playable example.
+- [Look up Lua functions and defaults](docs/lua/reference.md) for gameplay, attacks, dialogue and music.
+- [Export a native or WASM game](docs/lua/README.md#share-your-game) with embedded assets.
+- [Browse the starter project](examples/starfall/scripts/README.md) and its Lua modules.
+
+## Try making an attack
+
+With Rust installed, run the native pattern preview from this checkout.
+
+```sh
+cargo run -p starfall -- --pattern examples/starfall/patterns/spiral.json
+```
+
+Edit the JSON, save and press **R** to restart with your changes. Hold
+**S** for half speed. The [pattern guide](examples/starfall/patterns/README.md)
+walks through building an attack and playing it in the campaign.
+
 ## Crates
 
 | Crate | What it does |
@@ -39,7 +71,7 @@ Built for and extracted from
 `engine_core`, `danmaku` and `danmaku_game` never touch a window, GPU or
 audio device, so a whole game can run in tests or a terminal.
 
-## Making a game
+## Custom Rust hosts
 
 Add the engine as a git dependency (it is not on crates.io):
 
@@ -74,6 +106,24 @@ cargo test -p starfall      # a bot clears the stage; runs are deterministic
 The shell's command-line options work in every game: `--capture
 shot.ppm --capture-after 10`, `--record run.mp4 --record-seconds 30`
 (needs ffmpeg) and `--no-vsync`.
+
+### Dialogue
+
+Put a conversation in a stage timeline with `(0, StageEvent::Dialogue(INTRO))`.
+Combat pauses while the text types. Press Shoot once to reveal a line
+and again to continue. Starfall already draws the panel. In your own app,
+call `ui.dialogue(game.dialogue.as_ref(), layout.playfield_rect, 2.0)` after the HUD.
+
+```rust
+use danmaku_app::danmaku_game::dialogue::Line;
+const INTRO: &[Line] = &[
+    Line::new("Tower", "Can you see the runway?"),
+    Line::new("Pilot", "Only the lights.").with_speed(6),
+];
+```
+
+Speed is ticks per character (default 4, zero for instant text).
+Try the terminal version with `cargo run -p danmaku_game --example dialogue`.
 
 ### Art
 

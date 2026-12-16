@@ -294,7 +294,7 @@ impl Tracks<'_> {
 /// A compiled, validated, loopable pattern.
 #[derive(Clone, Debug)]
 pub struct Pattern {
-    pub name: &'static str,
+    pub name: String,
     /// Emissions sorted by time; times are numerators over `den` ticks.
     pub(super) actions: Vec<(u64, Action)>,
     pub(super) den: u64,
@@ -334,7 +334,7 @@ fn lcm(a: u128, b: u128) -> u128 {
 
 /// Run `body` once and compile what it recorded. Any sprite id is valid.
 pub fn compile(
-    name: &'static str,
+    name: &str,
     body: impl FnOnce(&mut PatternBuilder),
 ) -> Result<Pattern, PatternError> {
     compile_with_sprites(name, u16::MAX, body)
@@ -342,7 +342,7 @@ pub fn compile(
 
 /// Like [`compile`], rejecting sprite ids of `sprite_count` and above.
 pub fn compile_with_sprites(
-    name: &'static str,
+    name: &str,
     sprite_count: u16,
     body: impl FnOnce(&mut PatternBuilder),
 ) -> Result<Pattern, PatternError> {
@@ -385,7 +385,7 @@ pub fn compile_with_sprites(
     }
 
     Ok(Pattern {
-        name,
+        name: name.into(),
         actions,
         den,
         period: (end.num * (den as u128 / end.den)) as u64,

@@ -11,6 +11,7 @@ use danmaku_app::danmaku_game::stage::{BossFn, StageDef, StageEvent, StageFn, Wa
 use danmaku_app::danmaku_game::{
     Difficulty, EnemySpec, EnemyType, GameRules, InputFrame, Run, RunConfig, Settings, World,
 };
+use danmaku_app::script::{Event, Gameplay};
 
 /// One run of Starfall.
 pub type Game = Run<Starfall>;
@@ -50,10 +51,27 @@ pub static WARDEN: EnemyType = EnemyType {
 
 #[derive(Clone, Debug)]
 pub struct Starfall {
+    pub gameplay: Gameplay,
+    bombs_used: u32,
     pub bombs: u32,
     pub grazes: u32,
     /// A bomb went off this tick (for presentation).
     pub bombed: bool,
+}
+
+impl Starfall {
+    pub fn configure(&mut self, gameplay: Gameplay) {
+        self.gameplay = gameplay;
+        self.bombs = self.bombs_per_life();
+    }
+
+    fn bombs_per_life(&self) -> u32 {
+        self.gameplay
+            .player
+            .bombs
+            .map(u32::from)
+            .unwrap_or(BOMBS_PER_LIFE)
+    }
 }
 
 impl GameRules for Starfall {
@@ -66,7 +84,11 @@ impl GameRules for Starfall {
         let more = difficulty.index() as u32;
         let mut lib = PatternLibrary::with_sprite_count(4);
         lib.add("drone.aim", move |p| {
-            p.fan(3 + more, Angle::degrees(30), shot(sprites::ORB).speed(170).aimed());
+            p.fan(
+                3 + more,
+                Angle::degrees(30),
+                shot(sprites::ORB).speed(170).aimed(),
+            );
             p.wait_seconds(3, 2);
         });
         lib.add("warden.spiral", move |p| {
@@ -88,7 +110,11 @@ impl GameRules for Starfall {
                 });
                 t.track(|p| {
                     p.repeat(3, |p, _| {
-                        p.fan(5, Angle::degrees(40), shot(sprites::PEARL).speed(220).aimed());
+                        p.fan(
+                            5,
+                            Angle::degrees(40),
+                            shot(sprites::PEARL).speed(220).aimed(),
+                        );
                         p.wait_seconds(1, 1);
                     });
                 });
@@ -122,12 +148,17 @@ impl GameRules for Starfall {
         let mut boss = nova(lib, Difficulty::Normal);
         boss.phases.truncate(1);
         boss.phases[0].pattern = lib.id(pattern).expect("a known pattern");
-        boss.repeat = endless;
+        boss.repeat = endless || pattern == crate::preview::SLOT;
+        if pattern == crate::preview::SLOT {
+            boss.phases[0].movement = Movement::Still;
+        }
         boss
     }
 
     fn new(_config: &RunConfig) -> Self {
         Starfall {
+            gameplay: Gameplay::default(),
+            bombs_used: 0,
             bombs: BOMBS_PER_LIFE,
             grazes: 0,
             bombed: false,
@@ -144,16 +175,34 @@ impl GameRules for Starfall {
         if pressed.contains(BOMB) && self.bombs > 0 && world.ending().is_none() {
             self.bombs -= 1;
             self.bombed = true;
-            world.cancel_bullets_into_items();
-            world.player.invulnerable = world.player.invulnerable.max(TICK_RATE);
+            self.bombs_used += 1;
+            if self.gameplay.player.bomb_clear.unwrap_or(true) {
+                world.cancel_bullets_into_items();
+            }
+            let ticks = self
+                .gameplay
+                .player
+                .bomb_ticks
+                .map(u32::from)
+                .unwrap_or(TICK_RATE);
+            world.player.invulnerable = world.player.invulnerable.max(ticks);
+            self.gameplay
+                .react(Event::Bomb, self.bombs_used, world, &mut self.bombs);
         }
     }
 
     /// Three straight shots, narrower while focused.
     fn fire(&mut self, world: &mut World, input: InputFrame) {
+        if self.gameplay.fire(world, input, sprites::SHOT) {
+            return;
+        }
         let template = BulletTemplate::new(Fixed::from_int(6), Layer(0), sprites::SHOT);
         let speed = Fixed::from_ratio(1500, TICK_RATE as i32);
-        let spread = if input.contains(InputFrame::FOCUS) { 3 } else { 10 };
+        let spread = if input.contains(InputFrame::FOCUS) {
+            3
+        } else {
+            10
+        };
         for k in [-1i64, 0, 1] {
             let at = world.player.position + Vec2Fx::from_ints(k as i32 * 10, -16);
             let angle = Angle::UP + Angle::degrees(k * spread);
@@ -171,18 +220,30 @@ impl GameRules for Starfall {
             if world.bullets.marks()[i] & GRAZED == 0 {
                 world.bullets.add_marks(i, GRAZED);
                 self.grazes += 1;
-                world.score.points += GRAZE_POINTS;
+                world.score.points += self
+                    .gameplay
+                    .player
+                    .graze_points
+                    .map(u64::from)
+                    .unwrap_or(GRAZE_POINTS);
+                self.gameplay
+                    .react(Event::Graze, self.grazes, world, &mut self.bombs);
             }
         }
     }
 
-    fn on_miss(&mut self, _world: &mut World) {
-        self.bombs = BOMBS_PER_LIFE;
+    fn on_miss(&mut self, world: &mut World) {
+        self.bombs = self.bombs_per_life();
+        if world.ending().is_none() {
+            self.gameplay
+                .react(Event::Miss, world.stats.misses, world, &mut self.bombs);
+        }
     }
 
     fn hash_into(&self, h: &mut StateHasher) {
         h.write_u32(self.bombs);
         h.write_u32(self.grazes);
+        h.write_u32(self.bombs_used);
     }
 }
 
@@ -193,8 +254,8 @@ fn shot(sprite: SpriteId) -> Shot {
 
 fn stage() -> StageDef {
     StageDef {
-        title: "Starfall",
-        subtitle: "an example stage",
+        title: "Starfall".into(),
+        subtitle: "an example stage".into(),
         timeline: vec![
             (0, StageEvent::Title),
             (120, StageEvent::Wave(drones_left)),
@@ -256,13 +317,28 @@ fn nova(lib: &PatternLibrary, _: Difficulty) -> BossDef {
         capture_bonus: 50_000,
     };
     BossDef {
-        name: "Nova",
-        title: "the falling star",
+        name: "Nova".into(),
+        title: "the falling star".into(),
         home: Vec2Fx::from_ints(360, 220),
         radius: Fixed::from_int(32),
         phases: vec![
-            phase(None, 900, 30, "nova.bloom", Movement::Sway { amplitude: 120, period: 480 }),
-            phase(Some("Starfall"), 1100, 40, "nova.starfall", Movement::Wander { interval: 240 }),
+            phase(
+                None,
+                900,
+                30,
+                "nova.bloom",
+                Movement::Sway {
+                    amplitude: 120,
+                    period: 480,
+                },
+            ),
+            phase(
+                Some("Starfall".into()),
+                1100,
+                40,
+                "nova.starfall",
+                Movement::Wander { interval: 240 },
+            ),
         ],
         repeat: false,
     }
@@ -284,7 +360,11 @@ mod tests {
             let mut saw_boss = false;
             for t in 0..120 * 150 {
                 // Sweep left and right under the enemies.
-                let side = if (t / 240) % 2 == 0 { InputFrame::LEFT } else { InputFrame::RIGHT };
+                let side = if (t / 240) % 2 == 0 {
+                    InputFrame::LEFT
+                } else {
+                    InputFrame::RIGHT
+                };
                 game.tick(InputFrame::SHOOT | side);
                 saw_boss |= game.boss.is_some();
                 if game.outcome.is_some() {

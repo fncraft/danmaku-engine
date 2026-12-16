@@ -34,10 +34,17 @@ pub type BossFn = fn(&PatternLibrary, Difficulty) -> BossDef;
 /// Builds a stage (called when the stage starts).
 pub type StageFn = fn() -> StageDef;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum StageEvent {
     /// Show the stage's title card (presentation only).
     Title,
+    /// Freeze combat after this tick. Press Shoot to reveal or advance.
+    Dialogue(&'static [crate::dialogue::Line]),
+    /// Precompiled content, shared across restarts.
+    Scene(crate::dialogue::Dialogue),
+    Spawn(std::sync::Arc<[EnemySpec]>),
+    Encounter(std::sync::Arc<BossDef>),
+    Music(Option<String>),
     Wave(WaveFn),
     /// Hold the timeline until every enemy is gone.
     WaitUntilClear,
@@ -49,8 +56,8 @@ pub enum StageEvent {
 
 pub struct StageDef {
     /// Localisation keys.
-    pub title: &'static str,
-    pub subtitle: &'static str,
+    pub title: String,
+    pub subtitle: String,
     /// Events with the delay in ticks since the previous event.
     pub timeline: Vec<(u32, StageEvent)>,
 }

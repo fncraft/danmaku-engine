@@ -15,6 +15,7 @@ danmaku_game.workspace = true
 anyhow.workspace = true
 log.workspace = true
 png.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 web-time.workspace = true
 
@@ -27,3 +28,7 @@ wasm-bindgen-futures.workspace = true
 console_log.workspace = true
 console_error_panic_hook.workspace = true
 web-sys.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.mlua]
+version = "0.11"
+features = ["lua54", "vendored", "serialize", "error-send"]

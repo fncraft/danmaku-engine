@@ -20,15 +20,16 @@
 use crate::pattern::{EmitContext, PatternId, PatternLibrary, PatternRunner};
 use danmaku::{Bounds, BulletWorld};
 use engine_core::{DeterministicRng, Fixed, StateHasher, TICK_RATE, Vec2Fx};
+use std::sync::Arc;
 
 /// A kind of enemy: its toughness, size and reward.
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub struct EnemyType {
+pub struct EnemyType<N = &'static str> {
     /// Distinguishes kinds in the state hash and for presentation; unique
     /// within a game.
     pub id: u16,
     /// For debugging and tools.
-    pub name: &'static str,
+    pub name: N,
     /// Hits it takes (every player shot does 1 damage).
     pub health: u32,
     /// Collision radius in units, for shots. Touching the player uses
@@ -40,7 +41,7 @@ pub struct EnemyType {
     pub drops: u32,
 }
 
-impl EnemyType {
+impl<N> EnemyType<N> {
     pub fn radius(&self) -> Fixed {
         Fixed::from_int(self.radius)
     }
@@ -62,7 +63,7 @@ pub enum Leg {
 /// Recipe for an enemy, built by stage waves.
 #[derive(Clone, Debug)]
 pub struct EnemySpec {
-    pub kind: &'static EnemyType,
+    pub kind: Arc<EnemyType<String>>,
     pub start: Vec2Fx,
     pub legs: Vec<Leg>,
     pub pattern: Option<PatternId>,
@@ -74,6 +75,21 @@ pub struct EnemySpec {
 
 impl EnemySpec {
     pub fn new(kind: &'static EnemyType, x: i32, y: i32) -> Self {
+        Self::from_template(
+            Arc::new(EnemyType {
+                id: kind.id,
+                name: kind.name.into(),
+                health: kind.health,
+                radius: kind.radius,
+                score: kind.score,
+                drops: kind.drops,
+            }),
+            x,
+            y,
+        )
+    }
+
+    pub fn from_template(kind: Arc<EnemyType<String>>, x: i32, y: i32) -> Self {
         EnemySpec {
             kind,
             start: Vec2Fx::from_ints(x, y),
@@ -122,7 +138,7 @@ impl EnemySpec {
 
 #[derive(Clone, Debug)]
 pub struct Enemy {
-    pub kind: &'static EnemyType,
+    pub kind: Arc<EnemyType<String>>,
     pub position: Vec2Fx,
     pub previous_position: Vec2Fx,
     pub health: u32,
@@ -161,10 +177,10 @@ impl EnemyArea {
 impl Enemy {
     pub fn new(spec: EnemySpec) -> Self {
         Enemy {
-            kind: spec.kind,
             position: spec.start,
             previous_position: spec.start,
             health: spec.kind.health,
+            kind: spec.kind,
             legs: spec.legs,
             leg: 0,
             leg_tick: 0,
@@ -378,11 +394,7 @@ mod tests {
 
     #[test]
     fn delayed_enemies_wait_invisibly() {
-        let mut e = Enemy::new(
-            EnemySpec::new(&CAT, 0, 0)
-                .drift(120, 0)
-                .delayed(3),
-        );
+        let mut e = Enemy::new(EnemySpec::new(&CAT, 0, 0).drift(120, 0).delayed(3));
         assert!(!e.active());
         step(&mut e, 3);
         assert!(e.active());

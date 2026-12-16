@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 danmaku_app.workspace = true
 anyhow.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true

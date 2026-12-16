@@ -107,6 +107,78 @@ impl Ui {
         }
     }
 
+    /// Draw a bottom-anchored panel inside [x, y, width, height].
+    /// Call after the HUD with `ui.dialogue(run.dialogue.as_ref(), layout.full_rect(), 3.0)`.
+    /// Long lines scroll as they type. Reserve at least three rows plus padding.
+    pub fn dialogue(
+        &mut self,
+        scene: Option<&danmaku_game::dialogue::Dialogue>,
+        rect: [f32; 4],
+        scale: f32,
+    ) {
+        self.dialogue_with_atlas(scene, rect, scale, None);
+    }
+
+    /// Draw the active speaker above the text box on their chosen side.
+    pub fn dialogue_with_atlas(
+        &mut self,
+        scene: Option<&danmaku_game::dialogue::Dialogue>,
+        rect: [f32; 4],
+        scale: f32,
+        atlas: Option<&crate::Atlas>,
+    ) {
+        let Some(scene) = scene else { return };
+        let [x, y, w, h] = rect;
+        if scale <= 0.0 {
+            return;
+        }
+        let pad = 5.0 * scale;
+        let step = (text::LINE_HEIGHT + 2.0) * scale;
+        let cols = ((w - 2.0 * pad) / (text::ADVANCE * scale)) as usize;
+        let line = scene.line();
+        let portrait = line
+            .portrait
+            .as_deref()
+            .and_then(|key| atlas?.frame(key).ok())
+            .filter(|f| f.size[0] <= w && f.size[1] + 2.0 * (pad + step) <= h);
+        let space = portrait.map_or(0.0, |f| f.size[1]);
+        let rows = ((h - space - 2.0 * pad) / step) as usize;
+        if cols < 2 || rows < 2 {
+            return;
+        }
+        let lines = dialogue_rows(&line.text, cols);
+        let count = lines.len().min(rows - 1);
+        let height = 2.0 * pad + (count + 1) as f32 * step;
+        let top = y + h - height;
+        if let Some(frame) = portrait {
+            let left = if line.right { x + w - frame.size[0] } else { x };
+            self.image(frame, left + frame.pivot[0], top, rgba(255, 255, 255, 255));
+        }
+        self.rect(x, top, w, height, rgba(12, 10, 28, 235));
+        self.rect(x, top, w, scale, self.style.selected);
+        let name: String = line.speaker.chars().take(cols - 1).collect();
+        self.text(&name, x + pad, top + pad, scale, self.style.selected);
+        if scene.complete() {
+            self.text_right(">", x + w - pad, top + pad, scale, self.style.selected);
+        }
+        let end = scene.visible().len();
+        let first = lines
+            .partition_point(|r| r.start <= end)
+            .saturating_sub(count);
+        for (i, row) in lines.iter().skip(first).take(count).enumerate() {
+            if row.start > end {
+                break;
+            }
+            self.text(
+                &line.text[row.start..row.end.min(end)],
+                x + pad,
+                top + pad + (i + 1) as f32 * step,
+                scale,
+                rgba(248, 245, 255, 255),
+            );
+        }
+    }
+
     pub fn clear(&mut self) {
         self.out.clear();
     }
@@ -251,4 +323,34 @@ mod tests {
         assert_eq!(step_cursor(2, 3, true), 0);
         assert_eq!(step_cursor(0, 0, true), 0);
     }
+}
+
+// Lay out the complete text so partially revealed words never jump rows.
+// Byte offsets preserve the mapping to the simulation's visible prefix.
+fn dialogue_rows(s: &str, cols: usize) -> Vec<std::ops::Range<usize>> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for paragraph in s.split('\n') {
+        let end = start + paragraph.len();
+        while let Some((cut, ch)) = s[start..end].char_indices().nth(cols) {
+            let cut = start + cut;
+            if let Some(space) = s[start..cut + ch.len_utf8()].rfind(' ').filter(|&i| i > 0) {
+                rows.push(start..start + space);
+                start += space + 1;
+            } else {
+                rows.push(start..cut);
+                start = cut;
+            }
+        }
+        rows.push(start..end);
+        start = end + 1;
+    }
+    rows
+}
+
+#[test]
+fn dialogue_wraps_on_words_and_character_boundaries() {
+    let s = "one two\n\nİşİşİş";
+    let rows: Vec<_> = dialogue_rows(s, 4).into_iter().map(|r| &s[r]).collect();
+    assert_eq!(rows, ["one", "two", "", "İşİş", "İş"]);
 }

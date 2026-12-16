@@ -55,6 +55,8 @@
 pub mod atlas;
 pub mod bindings;
 pub mod music;
+pub mod pattern_file;
+pub mod script;
 // Recording needs ffmpeg and a filesystem; the browser build never starts it.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code, clippy::drop_non_drop))]
 pub mod recorder;

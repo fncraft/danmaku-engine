@@ -15,7 +15,7 @@ pub struct PatternId(pub u16);
 #[derive(Clone, Debug)]
 pub struct PatternLibrary {
     patterns: Vec<Arc<Pattern>>,
-    by_name: HashMap<&'static str, PatternId>,
+    by_name: HashMap<String, PatternId>,
     sprite_count: u16,
 }
 
@@ -44,11 +44,7 @@ impl PatternLibrary {
     /// Compile and register a pattern. Panics on an invalid pattern: content
     /// errors are programming errors, and every pattern is compiled by the
     /// test suite.
-    pub fn add(
-        &mut self,
-        name: &'static str,
-        body: impl FnOnce(&mut super::PatternBuilder),
-    ) -> PatternId {
+    pub fn add(&mut self, name: &str, body: impl FnOnce(&mut super::PatternBuilder)) -> PatternId {
         match self.try_add(name, body) {
             Ok(id) => id,
             Err(e) => panic!("pattern `{name}`: {e}"),
@@ -57,13 +53,13 @@ impl PatternLibrary {
 
     pub fn try_add(
         &mut self,
-        name: &'static str,
+        name: &str,
         body: impl FnOnce(&mut super::PatternBuilder),
     ) -> Result<PatternId, PatternError> {
         let pattern = super::builder::compile_with_sprites(name, self.sprite_count, body)?;
         let id = PatternId(self.patterns.len() as u16);
         self.patterns.push(Arc::new(pattern));
-        self.by_name.insert(name, id);
+        self.by_name.insert(name.into(), id);
         Ok(id)
     }
 

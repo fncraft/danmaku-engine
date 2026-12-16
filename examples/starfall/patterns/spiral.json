@@ -1,0 +1,4 @@
+[
+  { "shape": "ring", "count": 6, "speed": 150, "repeat": 24, "turn": 11, "wait": 8 },
+  { "shape": "fan", "count": 7, "aimed": true, "spread": 70, "speed": 220, "sprite": 2, "wait": 90 }
+]

@@ -13,15 +13,15 @@
 //! engine's shell options work too (`--capture shot.ppm`, `--record
 //! run.mp4`...).
 
+mod preview;
 mod rules;
+mod story;
 
 use anyhow::Result;
 use danmaku_app::danmaku_game::{Difficulty, Outcome, RunConfig};
 use danmaku_app::engine_platform::KeyboardState;
 use danmaku_app::engine_platform::winit::keyboard::KeyCode;
-use danmaku_app::engine_render::{
-    FLAG_FLASH, FrameDesc, Renderer, Shape, SpriteInstance, rgba,
-};
+use danmaku_app::engine_render::{FLAG_FLASH, FrameDesc, Renderer, Shape, SpriteInstance, rgba};
 use danmaku_app::ui::{group_digits, with_alpha};
 use danmaku_app::{App, Bindings, FrameContext, Layout, MenuInput, ShellOptions, Ui};
 use rules::{Game, sprites};
@@ -44,6 +44,10 @@ struct Starfall {
     screen: Screen,
     difficulty: Difficulty,
     game: Option<Game>,
+    preview: Option<preview::Preview>,
+    story: Option<story::Story>,
+    recording: bool,
+    title_start: u64,
     bindings: Bindings,
     layout: Layout,
     ui: Ui,
@@ -53,11 +57,18 @@ struct Starfall {
 
 impl Starfall {
     fn new() -> Self {
-        let size = rules::Game::new(&RunConfig::default()).settings.playfield.to_f32();
+        let size = rules::Game::new(&RunConfig::default())
+            .settings
+            .playfield
+            .to_f32();
         Starfall {
             screen: Screen::Title { cursor: 1 },
             difficulty: Difficulty::Normal,
             game: None,
+            preview: None,
+            story: None,
+            recording: false,
+            title_start: 0,
             bindings: Bindings::default(),
             layout: Layout::centred([1280.0, 720.0], size),
             ui: Ui::default(),
@@ -71,11 +82,40 @@ impl Starfall {
             difficulty: self.difficulty,
             ..RunConfig::default()
         };
-        self.game = Some(Game::new(&config));
+        if let Some(current) = &mut self.story {
+            match story::Story::load(current.path.clone(), &config, None, self.recording) {
+                Ok((story, game)) => {
+                    self.story = Some(story);
+                    self.game = Some(game);
+                }
+                Err(err) => {
+                    log_error(&err);
+                    current.error = Some(format!("{err:#}"));
+                    return;
+                }
+            }
+        } else if let Some(editor) = &mut self.preview {
+            match editor.start(self.difficulty) {
+                Ok(game) => self.game = Some(game),
+                Err(err) => {
+                    log_error(&err);
+                    editor.error = Some(format!("{err:#}"));
+                    return;
+                }
+            }
+        } else {
+            self.game = Some(Game::new(&config));
+        }
+        self.title_start = 0;
         self.screen = Screen::Playing;
     }
 
-    fn menus(&mut self, k: &KeyboardState, ctx_quit: &mut bool) {
+    fn menus(&mut self, k: &mut KeyboardState, ctx_quit: &mut bool) {
+        if (self.preview.is_some() || self.story.is_some()) && k.was_pressed(KeyCode::KeyR) {
+            k.end_sample();
+            self.start();
+            return;
+        }
         match self.screen {
             Screen::Title { mut cursor } => {
                 let action = MenuInput::read(k, &mut cursor, 4);
@@ -107,7 +147,9 @@ impl Starfall {
             }
             Screen::Over => {
                 if MenuInput::confirmed(k) {
-                    self.screen = Screen::Title { cursor: self.difficulty.index() as usize };
+                    self.screen = Screen::Title {
+                        cursor: self.difficulty.index() as usize,
+                    };
                 }
             }
         }
@@ -120,11 +162,21 @@ impl Starfall {
         let Some(game) = &self.game else {
             return;
         };
-        let lerp = |a: [f32; 2], b: [f32; 2]| [a[0] + (b[0] - a[0]) * alpha, a[1] + (b[1] - a[1]) * alpha];
+        let lerp =
+            |a: [f32; 2], b: [f32; 2]| [a[0] + (b[0] - a[0]) * alpha, a[1] + (b[1] - a[1]) * alpha];
 
         for i in 0..game.pickups.position.len() {
-            let p = lerp(game.pickups.previous_position[i].to_f32(), game.pickups.position[i].to_f32());
-            out.push(SpriteInstance::new(p, [5.0, 5.0], 0.0, Shape::Diamond, GOLD));
+            let p = lerp(
+                game.pickups.previous_position[i].to_f32(),
+                game.pickups.position[i].to_f32(),
+            );
+            out.push(SpriteInstance::new(
+                p,
+                [5.0, 5.0],
+                0.0,
+                Shape::Diamond,
+                GOLD,
+            ));
         }
         for e in game.enemies.enemies.iter().filter(|e| e.active()) {
             let p = lerp(e.previous_position.to_f32(), e.position.to_f32());
@@ -132,33 +184,63 @@ impl Starfall {
             let colour = if e.kind.id == 0 { CYAN } else { ROSE };
             let spin = e.age as f32 * 0.05;
             let flags = if e.hit_flash < 3 { FLAG_FLASH } else { 0 };
-            out.push(SpriteInstance::new(p, [r, r], spin, Shape::Rosette, colour).with_flags(flags));
+            out.push(
+                SpriteInstance::new(p, [r, r], spin, Shape::Rosette, colour).with_flags(flags),
+            );
         }
         if let Some(boss) = &game.boss {
             let p = lerp(boss.previous_position.to_f32(), boss.position.to_f32());
             let r = boss.def.radius.to_f32() * 1.4;
             let spin = self.time * 0.8;
-            out.push(SpriteInstance::new(p, [r * 1.6, r * 1.6], -spin, Shape::Ring, with_alpha(GOLD, 0.5)));
+            out.push(SpriteInstance::new(
+                p,
+                [r * 1.6, r * 1.6],
+                -spin,
+                Shape::Ring,
+                with_alpha(GOLD, 0.5),
+            ));
             out.push(SpriteInstance::new(p, [r, r], spin, Shape::Rosette, GOLD));
         }
         for i in 0..game.shots.len() {
             let p = game.shots.positions()[i].to_f32();
             let v = game.shots.velocities()[i].to_f32();
-            out.push(SpriteInstance::new(p, [12.0, 4.0], v[1].atan2(v[0]), Shape::Shot, with_alpha(CYAN, 0.6)));
+            let size = game.shots.radii()[i].to_f32();
+            out.push(SpriteInstance::new(
+                p,
+                [2.0 * size, size * 2.0 / 3.0],
+                v[1].atan2(v[0]),
+                Shape::Shot,
+                with_alpha(CYAN, 0.6),
+            ));
         }
         let player = &game.player;
         let p = lerp(player.previous_position.to_f32(), player.position.to_f32());
         let blink = player.invulnerable > 0 && (player.invulnerable / 6) % 2 == 0;
         if !blink && game.ending() != Some(Outcome::GameOver) {
-            out.push(SpriteInstance::new(p, [14.0, 14.0], 0.0, Shape::Diamond, INK));
+            out.push(SpriteInstance::new(
+                p,
+                [14.0, 14.0],
+                0.0,
+                Shape::Diamond,
+                INK,
+            ));
             if player.focused {
-                out.push(SpriteInstance::new(p, [5.0, 5.0], 0.0, Shape::Hitbox, ROSE));
+                out.push(SpriteInstance::new(
+                    p,
+                    [game.settings.player.hitbox_radius.to_f32() + 1.0; 2],
+                    0.0,
+                    Shape::Hitbox,
+                    ROSE,
+                ));
             }
         }
         // Enemy projectiles last, on top of everything.
         let b = &game.bullets;
         for i in 0..b.len() {
-            let p = lerp(b.previous_positions()[i].to_f32(), b.positions()[i].to_f32());
+            let p = lerp(
+                b.previous_positions()[i].to_f32(),
+                b.positions()[i].to_f32(),
+            );
             let v = b.velocities()[i].to_f32();
             let r = b.radii()[i].to_f32();
             let (shape, colour, scale) = match b.sprites()[i] {
@@ -167,7 +249,13 @@ impl Starfall {
                 _ => (Shape::Orb, rgba(120, 200, 255, 255), 1.4),
             };
             let half = r * scale;
-            out.push(SpriteInstance::new(p, [half, half], v[1].atan2(v[0]), shape, colour));
+            out.push(SpriteInstance::new(
+                p,
+                [half, half],
+                v[1].atan2(v[0]),
+                shape,
+                colour,
+            ));
         }
     }
 
@@ -178,25 +266,96 @@ impl Starfall {
         let ui = &mut self.ui;
         let [x, _, w, _] = self.layout.playfield_rect;
         ui.text(&group_digits(game.score.points), x + 8.0, 8.0, 3.0, INK);
-        ui.text_right(&"♥".repeat(game.lives as usize), x + w - 8.0, 8.0, 3.0, ROSE);
-        ui.text_right(&"★".repeat(game.rules.bombs as usize), x + w - 8.0, 34.0, 2.0, GOLD);
-        ui.text(&format!("graze {}", game.rules.grazes), x + 8.0, 36.0, 1.5, DIM);
+        ui.text_right(
+            &"♥".repeat(game.lives as usize),
+            x + w - 8.0,
+            8.0,
+            3.0,
+            ROSE,
+        );
+        ui.text_right(
+            &"★".repeat(game.rules.bombs as usize),
+            x + w - 8.0,
+            34.0,
+            2.0,
+            GOLD,
+        );
+        ui.text(
+            &format!("graze {}", game.rules.grazes),
+            x + 8.0,
+            36.0,
+            1.5,
+            DIM,
+        );
         if let Some(boss) = &game.boss {
             let phase = boss.current_phase();
             let fraction = boss.health as f32 / phase.health.max(1) as f32;
-            ui.bar([x + 8.0, 60.0, w - 70.0, 6.0], fraction, rgba(40, 30, 60, 200), GOLD);
+            ui.bar(
+                [x + 8.0, 60.0, w - 70.0, 6.0],
+                fraction,
+                rgba(40, 30, 60, 200),
+                GOLD,
+            );
             let seconds = boss.time_left().div_ceil(120);
             ui.text_right(&seconds.to_string(), x + w - 8.0, 54.0, 3.0, INK);
-            ui.text(boss.def.name, x + 8.0, 72.0, 2.0, GOLD);
-            if let Some(name) = phase.name {
+            ui.text(&boss.def.name, x + 8.0, 72.0, 2.0, GOLD);
+            if let Some(name) = &phase.name {
                 ui.text_right(name, x + w - 8.0, 84.0, 2.0, ROSE);
             }
         }
-        if game.events.stage_title || (game.tick.0 < 300 && game.stage_index == 0) {
-            let cx = x + w * 0.5;
-            ui.text_centered("STARFALL", cx, 300.0, 6.0, GOLD);
-            ui.text_centered("an example stage", cx, 360.0, 2.0, DIM);
+        if let Some(editor) = &self.preview {
+            ui.text("PATTERN LAB", 24.0, 40.0, 3.0, GOLD);
+            ui.text("R  reload and restart", 24.0, 100.0, 2.0, INK);
+            ui.text("Hold S  half speed", 24.0, 132.0, 2.0, INK);
+            ui.text(
+                &format!("Live    {}", game.bullets.len()),
+                24.0,
+                200.0,
+                2.0,
+                CYAN,
+            );
+            ui.text(
+                &format!("Dropped {}", game.bullets.dropped_spawns()),
+                24.0,
+                232.0,
+                2.0,
+                ROSE,
+            );
+            ui.text(
+                &format!("Misses  {}", game.stats.misses),
+                24.0,
+                264.0,
+                2.0,
+                INK,
+            );
+            if let Some(error) = &editor.error {
+                ui.text("Reload failed", 24.0, 330.0, 2.0, ROSE);
+                let lines = danmaku_app::ui::wrap(error, 1.5, x - 40.0);
+                ui.text(&lines.join("\n"), 24.0, 364.0, 1.5, INK);
+            }
         }
+        if let Some(story) = &self.story {
+            if let Some(error) = &story.error {
+                ui.text("Reload failed", 24.0, 40.0, 2.0, ROSE);
+                let lines = danmaku_app::ui::wrap(error, 1.5, x - 40.0);
+                ui.text(&lines.join("\n"), 24.0, 76.0, 1.5, INK);
+            } else if game.dialogue.is_some() {
+                ui.text("Z  reveal / next", 24.0, 640.0, 2.0, GOLD);
+            }
+        }
+        if let Some(stage) = &game.stage
+            && game.tick.0.saturating_sub(self.title_start) < 300
+        {
+            let cx = x + w * 0.5;
+            ui.text_centered(&stage.title, cx, 300.0, 6.0, GOLD);
+            ui.text_centered(&stage.subtitle, cx, 360.0, 2.0, DIM);
+        }
+        ui.dialogue_with_atlas(
+            game.dialogue.as_ref(),
+            self.layout.playfield_rect,
+            2.0,
+            self.story.as_ref().map(|s| &s.atlas),
+        );
     }
 
     fn draw_screens(&mut self) {
@@ -205,11 +364,26 @@ impl Starfall {
         let ui = &mut self.ui;
         match self.screen {
             Screen::Title { cursor } => {
-                ui.text_centered("STARFALL", 640.0, 140.0, 10.0, GOLD);
-                ui.text_centered("a danmaku-engine example", 640.0, 250.0, 2.0, DIM);
-                let items: Vec<String> = ["Easy", "Normal", "Hard", "Lunatic"].map(String::from).into();
+                let (title, subtitle) = self
+                    .story
+                    .as_ref()
+                    .map_or(("STARFALL", "a danmaku-engine example"), |s| {
+                        (s.title.as_str(), s.subtitle.as_str())
+                    });
+                let size = (190.0 / title.chars().count().max(1) as f32).min(10.0);
+                ui.text_centered(title, 640.0, 140.0, size, GOLD);
+                ui.text_centered(subtitle, 640.0, 250.0, 2.0, DIM);
+                let items: Vec<String> = ["Easy", "Normal", "Hard", "Lunatic"]
+                    .map(String::from)
+                    .into();
                 ui.menu(&items, cursor, 580.0, 330.0, 3.0);
-                ui.text_centered("arrows move · shift focus · Z shoot · X bomb · esc pause", 640.0, 640.0, 2.0, DIM);
+                ui.text_centered(
+                    "arrows move · shift focus · Z shoot · X bomb · esc pause",
+                    640.0,
+                    640.0,
+                    2.0,
+                    DIM,
+                );
             }
             Screen::Paused { cursor } => {
                 ui.rect(x, y, w, h, rgba(6, 4, 14, 170));
@@ -239,6 +413,36 @@ impl Starfall {
 impl App for Starfall {
     fn started(&mut self, _renderer: &mut Renderer) {}
 
+    #[cfg(target_arch = "wasm32")]
+    fn key_event(&mut self) {
+        if let Some(story) = &mut self.story
+            && !story.tracks.is_empty()
+            && !story.device_attempted
+        {
+            story.device_attempted = true;
+            story.sound.open_device();
+        }
+    }
+
+    fn prepare_assets(&mut self, renderer: &mut Renderer) {
+        if let Some(story) = &mut self.story
+            && story.upload
+        {
+            renderer.set_atlas(&story.atlas.image, &story.atlas.rects);
+            story.upload = false;
+        }
+    }
+
+    fn audio_rate(&self) -> Option<u32> {
+        self.story.as_ref().map(|s| s.sound.sample_rate())
+    }
+
+    fn offline_audio(&mut self, frames: usize) -> Vec<i16> {
+        self.story
+            .as_mut()
+            .map_or_else(|| vec![0; frames * 2], |s| s.sound.render_offline(frames))
+    }
+
     fn update(&mut self, ctx: &mut FrameContext) {
         self.time = ctx.time;
         let mut quit = false;
@@ -250,7 +454,16 @@ impl App for Starfall {
             && let Some(game) = &mut self.game
         {
             for _ in 0..ctx.ticks {
+                if let Some(editor) = &mut self.preview {
+                    editor.half_tick = ctx.keyboard.is_down(KeyCode::KeyS) && !editor.half_tick;
+                    if editor.half_tick {
+                        continue;
+                    }
+                }
                 game.tick(self.bindings.take(ctx.keyboard));
+                if game.events.stage_title {
+                    self.title_start = game.tick.0;
+                }
                 if game.outcome.is_some() {
                     self.screen = Screen::Over;
                     break;
@@ -259,19 +472,60 @@ impl App for Starfall {
         } else {
             ctx.keyboard.end_sample();
         }
+        if let (Some(story), Some(game)) = (&mut self.story, &self.game) {
+            let track = game
+                .music
+                .as_ref()
+                .and_then(|key| story.tracks.get(key))
+                .copied()
+                .filter(|_| !matches!(self.screen, Screen::Title { .. }));
+            #[cfg(not(target_arch = "wasm32"))]
+            if track.is_some() && !ctx.recording && !story.device_attempted {
+                story.device_attempted = true;
+                story.sound.open_device();
+            }
+            story.sound.update(
+                track,
+                Some(game.tick.0),
+                self.screen == Screen::Playing,
+                matches!(self.screen, Screen::Paused { .. }),
+            );
+        }
     }
 
     fn draw(&mut self, ctx: &FrameContext) -> FrameDesc<'_> {
-        let alpha = if self.screen == Screen::Playing { ctx.alpha } else { 1.0 };
+        let alpha = if self.screen == Screen::Playing {
+            ctx.alpha
+        } else {
+            1.0
+        };
+        let alpha = match &self.preview {
+            Some(editor)
+                if self.screen == Screen::Playing && ctx.keyboard.is_down(KeyCode::KeyS) =>
+            {
+                (alpha + u8::from(editor.half_tick) as f32) * 0.5
+            }
+            _ => alpha,
+        };
         self.build_sprites(alpha);
         self.ui.clear();
-        self.draw_hud();
+        if !matches!(self.screen, Screen::Title { .. }) {
+            self.draw_hud();
+        }
         self.draw_screens();
         let in_game = self.game.is_some() && !matches!(self.screen, Screen::Title { .. });
         FrameDesc {
             canvas_size: self.layout.canvas,
-            playfield_rect: if in_game { self.layout.playfield_rect } else { self.layout.full_rect() },
-            playfield_size: if in_game { self.layout.playfield_size } else { self.layout.canvas },
+            playfield_rect: if in_game {
+                self.layout.playfield_rect
+            } else {
+                self.layout.full_rect()
+            },
+            playfield_size: if in_game {
+                self.layout.playfield_size
+            } else {
+                self.layout.canvas
+            },
             time: ctx.time,
             // The procedural sea turns to marbled ink during named attacks.
             background_shift: self
@@ -315,8 +569,51 @@ fn run() -> Result<()> {
     let mut shell = ShellOptions::default();
     shell.window.title = "Starfall".into();
     let mut start = false;
-    danmaku_app::parse_command_line(&mut shell, |arg, _| {
+    let mut story = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut new_game = None;
+    let mut script = None;
+    let mut output = None;
+    let mut pattern = None;
+    let mut check = false;
+    danmaku_app::parse_command_line(&mut shell, |arg, value| {
         Ok(match arg {
+            #[cfg(not(target_arch = "wasm32"))]
+            "--new" => {
+                new_game = Some(value()?);
+                true
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "--game" => {
+                anyhow::ensure!(script.is_none(), "choose one game");
+                script = Some(
+                    std::path::Path::new(&value()?)
+                        .join("main.lua")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                true
+            }
+            "--story" => {
+                story = true;
+                true
+            }
+            "--script" | "--check-script" => {
+                anyhow::ensure!(script.is_none(), "choose one script");
+                script = Some(value()?);
+                check = arg == "--check-script";
+                true
+            }
+            "--export" => {
+                output = Some(value()?);
+                true
+            }
+            "--pattern" | "--check-pattern" => {
+                anyhow::ensure!(pattern.is_none(), "choose one pattern file");
+                pattern = Some(value()?);
+                check = arg == "--check-pattern";
+                true
+            }
             "--play" => {
                 start = true;
                 true
@@ -324,8 +621,61 @@ fn run() -> Result<()> {
             _ => false,
         })
     })?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dir) = new_game {
+        anyhow::ensure!(
+            !story && script.is_none() && pattern.is_none() && output.is_none(),
+            "use --new on its own"
+        );
+        return story::create(&dir);
+    }
+    let packaged = story::embedded::CUSTOM && !story && script.is_none() && pattern.is_none();
+    story |= packaged;
     let mut game = Starfall::new();
-    if start {
+    anyhow::ensure!(!story || script.is_none(), "choose --story or --script");
+    anyhow::ensure!(
+        output.is_none() || script.is_some(),
+        "--export needs --script"
+    );
+    game.recording = shell.record.is_some();
+    if story || script.is_some() {
+        anyhow::ensure!(pattern.is_none(), "choose either a script or a pattern");
+        let (assets, run) = story::Story::load(
+            script,
+            &RunConfig::default(),
+            output.as_deref(),
+            game.recording,
+        )?;
+        if check || output.is_some() {
+            println!(
+                "Validated {} stage(s), {} portraits, {} tracks",
+                run.stage_count(),
+                assets.atlas.names().len(),
+                assets.tracks.len()
+            );
+            return Ok(());
+        }
+        shell.window.title = assets.title.clone();
+        game.story = Some(assets);
+        game.game = Some(run);
+        if !packaged || start {
+            game.screen = Screen::Playing;
+        }
+    } else if let Some(path) = pattern {
+        let mut editor = preview::Preview {
+            path,
+            campaign: start,
+            error: None,
+            half_tick: false,
+        };
+        if check {
+            editor.load(game.difficulty)?;
+            return Ok(());
+        }
+        game.game = Some(editor.start(game.difficulty)?);
+        game.preview = Some(editor);
+        game.screen = Screen::Playing;
+    } else if start {
         game.start();
     }
     danmaku_app::run(shell, game)

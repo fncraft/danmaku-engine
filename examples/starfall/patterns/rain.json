@@ -1,0 +1,5 @@
+[
+  { "shape": "rain", "count": 3, "speed": 90, "acceleration": 55, "sprite": 1, "repeat": 16, "wait": 12 },
+  { "shape": "ring", "count": 24, "curve": 35, "wait": 0 },
+  { "shape": "ring", "count": 24, "curve": -35, "angle": 8, "sprite": 2, "wait": 120 }
+]

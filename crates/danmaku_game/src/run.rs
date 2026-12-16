@@ -13,6 +13,7 @@
 //! `run.score` all work; the rules' own state is `run.rules`.
 
 use crate::boss::{Boss, BossDef, BossEvent, BossState};
+use crate::dialogue::Dialogue;
 use crate::difficulty::Difficulty;
 use crate::enemy::{EnemyArea, EnemyWorld};
 use crate::input::InputFrame;
@@ -140,9 +141,14 @@ pub struct Score {
 
 /// The engine-owned state of a run. Rules hooks receive it mutably.
 pub struct World {
+    /// Counts all input frames, including dialogue.
     pub tick: Tick,
+    pub dialogue: Option<Dialogue>,
+    /// Current music cue for presentation.
+    pub music: Option<String>,
+    compiled: Vec<Arc<StageDef>>,
     pub config: RunConfig,
-    pub settings: &'static Settings,
+    pub settings: Settings,
     pub player: Player,
     pub lives: u32,
     /// Enemy projectiles.
@@ -282,14 +288,47 @@ const BODY_CONTACT: Fixed = Fixed::from_ratio(3, 5);
 
 impl<R: GameRules> Run<R> {
     pub fn new(config: &RunConfig) -> Self {
+        Self::with_library(config, R::library(config.difficulty))
+    }
+
+    /// Start with a library prepared by the caller, e.g. from editable files.
+    /// Include every name used by the rules and reuse the same content for replays.
+    pub fn with_library(config: &RunConfig, library: PatternLibrary) -> Self {
+        Self::build(config, library, Vec::new())
+    }
+
+    /// Use a compiled campaign in place of the rules' stage factories.
+    pub fn with_stages(
+        config: &RunConfig,
+        library: PatternLibrary,
+        stages: Vec<Arc<StageDef>>,
+    ) -> Self {
+        assert!(!stages.is_empty() && config.mode == Mode::Stage);
+        Self::build(config, library, stages)
+    }
+
+    fn build(config: &RunConfig, library: PatternLibrary, compiled: Vec<Arc<StageDef>>) -> Self {
         let settings = R::settings();
-        let library = Arc::new(R::library(config.difficulty));
+        let library = Arc::new(library);
         let campaign = R::campaign();
-        assert!(!campaign.is_empty(), "the campaign has no stages");
-        let stage_index = config.first_stage.min(campaign.len() - 1);
+        let count = if compiled.is_empty() {
+            campaign.len()
+        } else {
+            compiled.len()
+        };
+        assert!(count > 0, "the campaign has no stages");
+        let stage_index = config.first_stage.min(count - 1);
         let benchmark = is_benchmark(settings, config);
         let (stage, boss) = match config.mode {
-            Mode::Stage => (Some(Arc::new(campaign[stage_index]())), None),
+            Mode::Stage => (
+                Some(
+                    compiled
+                        .get(stage_index)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(campaign[stage_index]())),
+                ),
+                None,
+            ),
             Mode::PracticePhase(i) => {
                 let phases = practice_phases::<R>(&library, config.difficulty);
                 let (make, phase) = phases[i.min(phases.len() - 1)];
@@ -311,7 +350,10 @@ impl<R: GameRules> Run<R> {
         };
         let world = World {
             tick: Tick(0),
-            settings,
+            dialogue: None,
+            music: None,
+            compiled,
+            settings: *settings,
             player: Player::new(settings),
             lives: settings.starting_lives[config.difficulty.index() as usize],
             bullets: BulletWorld::with_capacity(capacity),
@@ -361,11 +403,18 @@ impl<R: GameRules> Run<R> {
         let pressed = input.pressed_since(w.previous_input);
         w.previous_input = input;
 
-        w.player.update(input, w.settings);
+        if let Some(scene) = &mut w.dialogue {
+            if scene.tick(pressed.contains(InputFrame::SHOOT)) {
+                w.dialogue = None;
+            }
+            w.tick.0 += 1;
+            return;
+        }
+
+        w.player.update(input, &w.settings);
         rules.after_player_moved(w, input);
         rules.actions(w, pressed);
-        if input.contains(InputFrame::SHOOT) && w.player.shot_cooldown == 0 && w.ending.is_none()
-        {
+        if input.contains(InputFrame::SHOOT) && w.player.shot_cooldown == 0 && w.ending.is_none() {
             w.player.shot_cooldown = w.settings.player.shot_interval;
             rules.fire(w, input);
         }
@@ -428,7 +477,15 @@ impl World {
         &self.library
     }
 
-    /// The game's campaign.
+    pub fn stage_count(&self) -> usize {
+        if self.compiled.is_empty() {
+            self.campaign.len()
+        } else {
+            self.compiled.len()
+        }
+    }
+
+    /// The rules' built-in campaign factories.
     pub fn campaign(&self) -> &'static [StageFn] {
         self.campaign
     }
@@ -440,7 +497,7 @@ impl World {
 
     /// This run fires the benchmark pattern.
     pub fn benchmark(&self) -> bool {
-        is_benchmark(self.settings, &self.config)
+        is_benchmark(&self.settings, &self.config)
     }
 
     /// The outcome the run is wrapping up towards (no more shooting or
@@ -500,7 +557,12 @@ impl World {
             // On to the next stage: score, lives and the rules carry over.
             self.stage_change = None;
             self.stage_index += 1;
-            self.stage = Some(Arc::new(self.campaign[self.stage_index]()));
+            self.stage = Some(
+                self.compiled
+                    .get(self.stage_index)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(self.campaign[self.stage_index]())),
+            );
             self.stage_runner = StageRunner::default();
             self.bullets.clear();
         }
@@ -508,14 +570,14 @@ impl World {
             return;
         };
         loop {
-            let Some(&(delay, event)) = stage.timeline.get(self.stage_runner.next) else {
+            let Some((delay, event)) = stage.timeline.get(self.stage_runner.next) else {
                 return;
             };
             let runner = &mut self.stage_runner;
             if runner.holding {
                 let released = match event {
                     StageEvent::WaitUntilClear => self.enemies.is_empty(),
-                    StageEvent::Boss(_) => self.boss.is_none(),
+                    StageEvent::Boss(_) | StageEvent::Encounter(_) => self.boss.is_none(),
                     _ => true,
                 };
                 if !released {
@@ -526,12 +588,40 @@ impl World {
                 runner.waited = 0;
                 continue;
             }
-            if runner.waited < delay {
+            if runner.waited < *delay {
                 runner.waited += 1;
                 return;
             }
             runner.waited = 0;
             match event {
+                StageEvent::Music(cue) => {
+                    self.music.clone_from(cue);
+                    runner.next += 1;
+                }
+                StageEvent::Spawn(specs) => {
+                    runner.next += 1;
+                    for spec in specs.iter() {
+                        self.enemies.spawn(spec.clone());
+                    }
+                }
+                StageEvent::Encounter(def) => {
+                    runner.holding = true;
+                    self.boss = Some(Boss::new(def.clone()));
+                    self.events.boss_appeared = true;
+                }
+                StageEvent::Dialogue(_) | StageEvent::Scene(_) => {
+                    runner.next += 1;
+                    if self.ending.is_none() {
+                        self.dialogue = match event {
+                            StageEvent::Dialogue(lines) => Dialogue::new(lines),
+                            StageEvent::Scene(scene) => Some(scene.clone()),
+                            _ => unreachable!(),
+                        };
+                        if self.dialogue.is_some() {
+                            return;
+                        }
+                    }
+                }
                 StageEvent::Title => {
                     self.events.stage_title = true;
                     runner.next += 1;
@@ -553,7 +643,7 @@ impl World {
                 }
                 StageEvent::End => {
                     runner.next += 1;
-                    if self.stage_index + 1 < self.campaign.len() {
+                    if self.stage_index + 1 < self.stage_count() {
                         self.stage_change = Some(self.settings.stage_change_ticks);
                         self.events.stage_cleared = true;
                     } else {
@@ -677,7 +767,7 @@ impl World {
         self.events.player_hit = true;
         self.stats.misses += 1;
         self.player.invulnerable = self.settings.player.respawn_protection.0;
-        self.player.respawn(self.settings);
+        self.player.respawn(&self.settings);
         if let Some(boss) = &mut self.boss {
             boss.missed = true;
         }
@@ -756,8 +846,8 @@ impl World {
                 i += 1;
                 continue;
             }
-            let (kind, at) = (e.kind, e.position);
-            self.enemies.enemies.remove(i);
+            let removed = self.enemies.enemies.remove(i);
+            let (kind, at) = (removed.kind, removed.position);
             self.score.points += kind.score;
             self.stats.enemies_killed += 1;
             self.events.enemies_killed += 1;
@@ -787,6 +877,7 @@ impl World {
     /// [`Settings::outro_ticks`].
     pub fn begin_ending(&mut self, outcome: Outcome) {
         if self.ending.is_none() {
+            self.dialogue = None;
             self.ending = Some((outcome, self.settings.outro_ticks));
         }
     }
@@ -820,6 +911,9 @@ impl World {
         h.write_u64(self.stage_index as u64);
         h.write_u32(self.stage_change.unwrap_or(u32::MAX));
         self.stage_runner.hash_into(h);
+        if let Some(scene) = &self.dialogue {
+            scene.hash_into(h);
+        }
         h.write_u64(self.score.points);
         h.write_u32(self.score.items);
         h.write_u32(self.previous_input.0 as u32);
