@@ -11,6 +11,9 @@ use egui::{
     Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
+/// Time between preview repaints during playback.
+const PLAYBACK_FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
+
 const PLAYFIELD_W: f32 = 720.0;
 const PLAYFIELD_H: f32 = 960.0;
 
@@ -166,8 +169,9 @@ pub fn show_preview_panel(
         }
     });
 
-    // 4. Advance simulation if playing
-    if sim.playing && sim.run.is_some() {
+    // 4. Advance simulation if playing; a run that has ended stops repainting.
+    let live = sim.run.as_ref().is_some_and(|r| r.outcome.is_none());
+    if sim.playing && live {
         let dt = ui.input(|i| i.unstable_dt).min(0.05);
         sim.tick_accumulator += dt * 120.0 * sim.speed;
         let ticks = (sim.tick_accumulator.floor() as u32).min(12);
@@ -176,7 +180,10 @@ pub fn show_preview_panel(
             let input = read_keyboard_input(ui, pstate.play_keyboard);
             sim.step_ticks(ticks, input);
         }
-        ui.ctx().request_repaint();
+        // The sim keeps its own 120 Hz clock; 60 repaints a second look the
+        // same and keep high-refresh displays from redrawing the whole UI
+        // at 120 Hz.
+        ui.ctx().request_repaint_after(PLAYBACK_FRAME);
     }
 
     // 5. Playfield viewport (exact 3:4 aspect ratio = 720x960)

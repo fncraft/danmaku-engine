@@ -374,7 +374,12 @@ fn show_sprites_slicer(
                     // Live Animated Preview + Full Sheet Grid Overlay!
                     let sim_tick = (ui.input(|i| i.time) * 120.0) as u64;
                     if working.frames > 1 || working.frame_rects.len() > 1 {
-                        ui.ctx().request_repaint();
+                        // Repaint when the next animation frame is due, not every vsync.
+                        let ticks = u64::from(working.ticks.max(1));
+                        let next = (sim_tick / ticks + 1) * ticks;
+                        let wait = (next - sim_tick) as f64 / 120.0;
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs_f64(wait));
                     }
 
                     let preview_resolved = cache.resolve_sprite(ui.ctx(), &working, sim_tick);

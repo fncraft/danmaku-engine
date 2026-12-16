@@ -552,9 +552,10 @@ impl eframe::App for StudioApp {
                         }
                     });
                     ui.separator();
-                    let mut text = match self.code_tab {
-                        CodeViewTab::Lua => self.report.lua_source.clone(),
-                        CodeViewTab::CampaignJson => self.report.campaign_json.clone(),
+                    // Read-only view: borrow the text instead of copying it every frame.
+                    let mut text: &str = match self.code_tab {
+                        CodeViewTab::Lua => &self.report.lua_source,
+                        CodeViewTab::CampaignJson => &self.report.campaign_json,
                     };
                     egui::ScrollArea::both().show(ui, |ui| {
                         ui.add(
