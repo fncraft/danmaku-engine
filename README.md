@@ -74,6 +74,23 @@ Edit the JSON, save and press **R** to restart with your changes. Hold
 **S** for half speed. The [pattern guide](patterns/README.md)
 walks through building an attack and playing it in the campaign.
 
+## Visual Studio (`egui`)
+
+Author full games—setup, player weapons/abilities/reactions, bullet patterns with delayed splits and boss glides, enemies, waves, dialogue, and multi-phase bosses—visually as connected node diagrams with a live playable 120 Hz preview:
+
+```sh
+cargo run -p danmaku_editor
+```
+
+You can also open an existing diagram, pattern JSON, campaign JSON, or Lua game directly:
+
+```sh
+cargo run -p danmaku_editor -- patterns/spiral.json
+cargo run -p danmaku_editor -- scripts/first.lua
+```
+
+Export directly to idiomatic Lua (`main.lua`), Campaign JSON, or standalone Pattern JSON, or click **Run in Engine** to launch in the full `wgpu` runner.
+
 ## Crates
 
 | Crate | What it does |

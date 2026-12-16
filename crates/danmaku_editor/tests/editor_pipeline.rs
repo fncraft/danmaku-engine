@@ -1,0 +1,182 @@
+use danmaku_app::danmaku_game::{Difficulty, InputFrame, danmaku::Layer};
+use danmaku_app::script::{Campaign, export_file, export_lua};
+use danmaku_editor::compile::{
+    BUILTIN_ENEMIES, base_pattern_library, compile_project, export_pattern_json,
+    import_campaign_json, import_pattern_json,
+};
+use danmaku_editor::model::{DiagramProject, NodeKind};
+use danmaku_editor::sim::{LiveSim, PreviewMode, start_campaign_run};
+use std::path::Path;
+
+#[test]
+fn starter_demo_compiles_simulates_and_is_deterministic() {
+    let project = DiagramProject::starter_demo();
+    let report = compile_project(&project);
+    assert!(
+        report.is_ok(),
+        "expected starter_demo to compile cleanly; node_errors={:?}, global={:?}",
+        report.node_errors,
+        report.global_errors
+    );
+    let campaign = report.campaign.as_ref().unwrap();
+    assert_eq!(campaign.stages.len(), 1);
+    assert!(report.pattern_stats.len() >= 2);
+    for stats in report.pattern_stats.values() {
+        assert!(stats.projectiles_per_loop > 0);
+        assert!(stats.period_ticks > 0);
+    }
+
+    let run_once = || {
+        let mut run = start_campaign_run(campaign, Difficulty::Normal, true);
+        let mut peak = 0usize;
+        for step in 0..1200 {
+            let input = if run.dialogue.is_some() && step % 2 == 0 {
+                InputFrame::SHOOT
+            } else {
+                InputFrame::NONE
+            };
+            run.tick(input);
+            peak = peak.max(run.bullets.len());
+        }
+        (peak, run.state_hash())
+    };
+
+    let (peak1, hash1) = run_once();
+    let (peak2, hash2) = run_once();
+    assert!(peak1 > 0, "expected bullets to fire during starter demo");
+    assert_eq!(peak1, peak2);
+    assert_eq!(hash1, hash2, "runs must be bit-identical");
+}
+
+#[test]
+fn exported_lua_validates_in_real_lua_54_vm() {
+    for project in [DiagramProject::starter_demo(), DiagramProject::pattern_sandbox()] {
+        let report = compile_project(&project);
+        assert!(report.is_ok());
+        let json = export_lua("main.lua", &report.lua_source)
+            .unwrap_or_else(|e| panic!("exported Lua failed VM check:\n{}\n\nERR: {e:#}", report.lua_source));
+        let campaign = Campaign::with_libraries(
+            &json,
+            base_pattern_library,
+            BUILTIN_ENEMIES,
+            Layer(1),
+        )
+        .expect("Lua-exported JSON must compile into a valid Campaign");
+        assert!(!campaign.stages.is_empty());
+    }
+}
+
+#[test]
+fn standalone_pattern_export_validates_with_pattern_file() {
+    let project = DiagramProject::starter_demo();
+    let pat_id = project
+        .nodes
+        .values()
+        .find(|n| matches!(n.kind, NodeKind::Pattern(_)))
+        .expect("has pattern node")
+        .id;
+    let json = export_pattern_json(&project, pat_id).expect("exports pattern JSON");
+    let mut lib = base_pattern_library(Difficulty::Normal);
+    let pid = danmaku_app::pattern_file::add(&mut lib, "exported", Layer(1), &json)
+        .expect("exported pattern JSON must validate");
+    assert!(lib.get(pid).projectiles_per_loop() > 0);
+}
+
+#[test]
+fn pattern_lab_and_scrubber_produce_live_bullets() {
+    let project = DiagramProject::pattern_sandbox();
+    let report = compile_project(&project);
+    assert!(report.is_ok());
+
+    let mut sim = LiveSim {
+        mode: PreviewMode::SelectedPattern,
+        ..Default::default()
+    };
+    sim.scrub_to(420, &project, &report, None);
+    let run = sim.run.as_ref().expect("pattern lab run active");
+    assert!(sim.peak_bullets > 0, "expected bullets in pattern lab");
+    let h1 = run.state_hash();
+
+    sim.scrub_to(420, &project, &report, None);
+    let h2 = sim.run.as_ref().unwrap().state_hash();
+    assert_eq!(h1, h2, "deterministic scrub to same tick");
+}
+
+#[test]
+fn imports_existing_workspace_patterns_and_campaigns() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+
+    for pat_name in ["spiral", "rain"] {
+        let src = std::fs::read_to_string(workspace.join(format!("patterns/{pat_name}.json"))).unwrap();
+        let proj = import_pattern_json(pat_name, &src).expect("import pattern");
+        let rep = compile_project(&proj);
+        assert!(
+            rep.is_ok(),
+            "imported {pat_name} failed: {:?} {:?}",
+            rep.node_errors,
+            rep.global_errors
+        );
+    }
+
+    // Import scripts/first.json
+    let first_json = std::fs::read_to_string(workspace.join("scripts/first.json")).unwrap();
+    let first_proj = import_campaign_json(&first_json).expect("import first.json");
+    let rep = compile_project(&first_proj);
+    assert!(
+        rep.is_ok(),
+        "imported scripts/first.json failed: {:?} {:?}",
+        rep.node_errors,
+        rep.global_errors
+    );
+    // Verify Lua-looped 30-step pinwheel was folded cleanly into 1 Volley node!
+    let volley_count = first_proj
+        .nodes
+        .values()
+        .filter(|n| matches!(n.kind, NodeKind::Volley(_)))
+        .count();
+    assert!(
+        volley_count <= 5,
+        "expected loop-folded volleys in first.json, got {volley_count}"
+    );
+
+    // Import real Lua game (scripts/first.lua)
+    let lua_json = export_file(&workspace.join("scripts/first.lua")).expect("export first.lua");
+    let lua_proj = import_campaign_json(&lua_json).expect("import first.lua");
+    let lua_rep = compile_project(&lua_proj);
+    assert!(lua_rep.is_ok(), "imported first.lua failed: {:?}", lua_rep.node_errors);
+}
+
+#[test]
+fn invalid_volley_maps_error_to_exact_node_id() {
+    let mut project = DiagramProject::starter_demo();
+    let bad_volley_id = project
+        .nodes
+        .values_mut()
+        .find_map(|n| match &mut n.kind {
+            NodeKind::Volley(v) => {
+                v.count = 0; // invalid: count must be positive
+                Some(n.id)
+            }
+            _ => None,
+        })
+        .expect("has volley");
+    let report = compile_project(&project);
+    assert!(!report.is_ok());
+    assert!(
+        report.node_errors.contains_key(&bad_volley_id),
+        "expected error attributed to node {bad_volley_id}, got {:?}",
+        report.node_errors
+    );
+}
+
+#[test]
+fn diagram_project_json_roundtrip() {
+    let original = DiagramProject::starter_demo();
+    let json = serde_json::to_string_pretty(&original).unwrap();
+    let decoded: DiagramProject = serde_json::from_str(&json).unwrap();
+    assert_eq!(original, decoded);
+}
