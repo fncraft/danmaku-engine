@@ -577,14 +577,14 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "danmaku"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "engine_core",
 ]
 
 [[package]]
 name = "danmaku-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku_app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku_game"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "danmaku",
  "engine_core",
@@ -706,7 +706,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine_audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kira",
  "lewton",
@@ -716,14 +716,14 @@ dependencies = [
 
 [[package]]
 name = "engine_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "engine_platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "web-sys",
  "winit",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "engine_render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "log",
