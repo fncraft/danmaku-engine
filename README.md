@@ -4,7 +4,7 @@ A Rust engine for danmaku (bullet hell) games. The simulation is
 deterministic and headless, and a ready-made application shell runs it
 natively or in the browser.
 
-Play [The Thirteenth Bell](games/thirteenth-bell/README.md), a three-stage Lua game with animated sprites, portrait dialogue and scrolling backgrounds. [Easy Mode](games/easy-mode/README.md) is a one-stage game written only with the Lua shortcuts, so it never states a pixel rectangle, a portrait path or an angle.
+Play [The Thirteenth Bell](games/thirteenth-bell/README.md), a three-stage Lua game with animated sprites, portrait dialogue and scrolling backgrounds. [Easy Mode](games/easy-mode/README.md) is a two-stage game written only with the Lua shortcuts, so it never states a pixel rectangle, a portrait path or an angle.
 
 - **Deterministic.** Q16.16 fixed-point maths, binary angles, 120 Hz ticks
   and seeded random streams. The same inputs give bit-identical runs on
