@@ -35,7 +35,7 @@ pub struct WindowConfig {
 impl Default for WindowConfig {
     fn default() -> Self {
         WindowConfig {
-            title: "İSTANBUL ~ The City That Forgot the Dawn".into(),
+            title: "danmaku".into(),
             // 16:9 composition: portrait playfield plus side panels.
             size: (1280, 720),
         }
