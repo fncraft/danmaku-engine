@@ -50,7 +50,14 @@ pub struct FrameDesc<'a> {
 
 /// A backdrop image registered with [`Renderer::add_backdrop`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Backdrop(usize);
+pub struct Backdrop(usize, bool);
+
+impl Backdrop {
+    /// Pan a vertical landscape down the playfield, blending across the seam.
+    pub fn scrolling(self) -> Self {
+        Self(self.0, true)
+    }
+}
 
 /// Initial instance buffer size; it doubles on demand.
 const INITIAL_INSTANCE_CAPACITY: usize = 4096;
@@ -285,7 +292,12 @@ impl Renderer {
             &self.linear,
             &self.frames_buffer,
         ));
-        Backdrop(self.backdrops.len() - 1)
+        Backdrop(self.backdrops.len() - 1, false)
+    }
+
+    /// Release the current set on a content reload. Old handles become invalid.
+    pub fn clear_backdrops(&mut self) {
+        self.backdrops.clear();
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -380,8 +392,8 @@ impl Renderer {
         let globals = Globals {
             playfield_size: frame.playfield_size,
             time: frame.time,
-            flags: if frame.backdrop.is_some() {
-                flags | FLAG_BACKGROUND_IMAGE
+            flags: if let Some(Backdrop(_, scroll)) = frame.backdrop {
+                flags | FLAG_BACKGROUND_IMAGE | if scroll { 4 } else { 0 }
             } else {
                 flags
             },
@@ -425,7 +437,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
 
             pass.set_pipeline(&self.background);
-            let backdrop = frame.backdrop.map(|Backdrop(i)| &self.backdrops[i]);
+            let backdrop = frame.backdrop.map(|Backdrop(i, _)| &self.backdrops[i]);
             pass.set_bind_group(1, backdrop.unwrap_or(&self.sky_bind_group), &[]);
             pass.draw(0..3, 0..1);
 

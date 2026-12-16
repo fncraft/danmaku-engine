@@ -30,6 +30,18 @@ end
 function env.game(options) define("game", options) end
 function env.player(options) define("player", options) end
 function env.weapon(options) define("weapon", options) end
+function env.sprite(name, options)
+    assert(type(name) == "string" and #name <= 128, "invalid sprite name")
+    define("sprite", options).name = name
+end
+function env.background(options) define("background", options) end
+function env.animation(name, ticks, frames)
+    assert(type(name) == "string" and #name <= 120 and #frames >= 2, "animation needs a name and frames")
+    define("clip", { name=name, ticks=ticks, count=#frames })
+    for i, frame in ipairs(frames) do
+        env.sprite(i == 1 and name or name .. "#" .. i, frame)
+    end
+end
 function env.enemy(name, options)
     assert(type(name) == "string" and #name <= 80, "invalid enemy name")
     define("enemy", options).name = name

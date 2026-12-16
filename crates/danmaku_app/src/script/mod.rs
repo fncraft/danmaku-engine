@@ -136,7 +136,29 @@ fn compile_lua(name: &str, source: &str, root: Option<std::path::PathBuf>) -> Re
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Command {
+    Background {
+        stage: u16,
+        file: String,
+        column: Option<u8>,
+        columns: Option<u8>,
+    },
+    Clip {
+        name: String,
+        ticks: u16,
+        count: u8,
+    },
+    Sprite {
+        name: String,
+        file: String,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        pixels: Option<u8>,
+    },
     Game {
+        hero: Option<String>,
+        theme: Option<String>,
         title: String,
         subtitle: Option<String>,
     },
@@ -215,6 +237,13 @@ enum Side {
 /// Fully resolved campaign. The host supplies enemy templates and loads the
 /// listed assets into its own atlas and soundtrack before swapping games.
 pub struct Campaign {
+    /// Stage zero is the title screen. Sheet columns are one-based.
+    pub backgrounds: BTreeMap<u16, (String, u8, u8)>,
+    pub clips: BTreeMap<String, (u16, u8)>,
+    pub hero: Option<String>,
+    pub theme: Option<String>,
+    pub cast: BTreeMap<String, String>,
+    pub sheets: BTreeMap<String, Vec<crate::atlas::SpriteRegion>>,
     pub title: Option<String>,
     pub subtitle: Option<String>,
     pub gameplay: Gameplay,
@@ -245,6 +274,12 @@ impl Campaign {
             .into_iter()
             .peekable();
         let mut out = Self {
+            backgrounds: BTreeMap::new(),
+            clips: BTreeMap::new(),
+            hero: None,
+            theme: None,
+            cast: BTreeMap::new(),
+            sheets: BTreeMap::new(),
             title: None,
             subtitle: None,
             gameplay: Gameplay::default(),
@@ -264,7 +299,73 @@ impl Campaign {
             .unwrap_or(0);
         while let Some(cmd) = commands.next_if(|v| !matches!(v, Stage { .. })) {
             let name = match cmd {
-                Game { title, subtitle } => {
+                Background {
+                    stage,
+                    file,
+                    column,
+                    columns,
+                } => {
+                    let col = column.unwrap_or(1);
+                    let cols = columns.unwrap_or(1);
+                    ensure!(
+                        file.ends_with(".png") && col > 0 && col <= cols,
+                        "invalid background for stage {stage}"
+                    );
+                    ensure!(
+                        out.backgrounds.insert(stage, (file, col, cols)).is_none(),
+                        "duplicate background for stage {stage}"
+                    );
+                    continue;
+                }
+                Clip { name, ticks, count } => {
+                    ensure!(
+                        ticks > 0
+                            && count >= 2
+                            && out.clips.insert(name.clone(), (ticks, count)).is_none(),
+                        "invalid or duplicate animation '{name}'"
+                    );
+                    continue;
+                }
+                Sprite {
+                    name,
+                    file,
+                    x,
+                    y,
+                    w,
+                    h,
+                    pixels,
+                } => {
+                    let pixels = pixels.unwrap_or(48);
+                    ensure!(
+                        !name.is_empty()
+                            && file.ends_with(".png")
+                            && w > 0
+                            && h > 0
+                            && (1..=64).contains(&pixels),
+                        "invalid sprite '{name}'"
+                    );
+                    out.sheets
+                        .entry(file)
+                        .or_default()
+                        .push(crate::atlas::SpriteRegion {
+                            name,
+                            rect: [x, y, w, h],
+                            pixels,
+                        });
+                    ensure!(out.sheets.len() <= 4, "at most four sprite sheets");
+                    continue;
+                }
+                Game {
+                    title,
+                    subtitle,
+                    hero,
+                    theme,
+                } => {
+                    if let Some(file) = &theme {
+                        out.music.insert(file.clone());
+                    }
+                    out.theme = theme;
+                    out.hero = hero;
                     ensure!(
                         out.title.is_none() && !title.trim().is_empty(),
                         "expected one nonempty game title"
@@ -372,6 +473,9 @@ impl Campaign {
                         }) = next
                         {
                             if let Some(key) = &portrait {
+                                out.cast
+                                    .entry(speaker.clone())
+                                    .or_insert_with(|| key.clone());
                                 out.portraits.insert(key.clone());
                             }
                             ensure!(
@@ -508,6 +612,12 @@ impl Campaign {
             }));
         }
         ensure!(!out.stages.is_empty(), "script needs a stage");
+        ensure!(
+            out.backgrounds
+                .keys()
+                .all(|&i| i as usize <= out.stages.len()),
+            "background for unknown stage"
+        );
         Ok(out)
     }
 

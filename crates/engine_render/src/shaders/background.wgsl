@@ -38,9 +38,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     colour = mix(colour, water + vec3<f32>(glint * 0.9, glint * 0.85, glint * 1.2), sea);
 
     if ((globals.flags & 2u) != 0u) {
-        let painted = textureSampleLevel(image_texture, image_sampler, in.uv, 0.0).rgb;
         let navy = srgb_to_linear(vec3<f32>(0.04, 0.06, 0.18));
-        colour = mix(painted, navy, 0.20);
+        if ((globals.flags & 4u) != 0u) {
+            // Overlap the last sixth of the painting with the top sixth.
+            let v = fract(in.uv.y * 0.8 - globals.time * 0.036) * (5.0 / 6.0);
+            let near = textureSampleLevel(image_texture, image_sampler, vec2<f32>(in.uv.x, v), 0.0).rgb;
+            let far = textureSampleLevel(image_texture, image_sampler, vec2<f32>(in.uv.x, v + 5.0/6.0), 0.0).rgb;
+            let paint = mix(far, near, smoothstep(0.0, 1.0/6.0, v));
+            colour = mix(paint, navy, 0.66);
+        } else {
+            colour = mix(textureSampleLevel(image_texture, image_sampler, in.uv, 0.0).rgb, navy, 0.20);
+        }
     }
 
     // Supernatural sequences turn the water into marbled paper:

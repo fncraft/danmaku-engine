@@ -217,3 +217,25 @@ The file runner exposes Lua functions, tables, loops, `ipairs`, `assert`, projec
 | Projectiles summed over one loop of each scripted pattern | 262144 |
 
 Use trusted project files. The loader checks content before play. Lua defines the timeline and reactions at load time. New collision behaviour or arbitrary per-tick callbacks require host changes.
+
+## Animated sprites and stage art
+
+Starfall reads these definitions before the first stage. Add `hero` and `theme` to your existing `game` call to enable portrait side panels and menu music. Match the hero name to a speaker with a portrait.
+
+```lua
+game { title = "The Thirteenth Bell", hero = "Suzu", theme = "music/river.ogg" }
+background { stage = 0, file = "title.png" }
+background { stage = 1, file = "scenery.png", column = 1, columns = 3 }
+
+sprite("shot", { file = "objects.png", x = 170, y = 865, w = 100, h = 342, pixels = 32 })
+animation("player", 10, {
+    { file = "motion.png", x = 29,  y = 0, w = 274, h = 292, pixels = 48 },
+    { file = "motion.png", x = 339, y = 0, w = 274, h = 292, pixels = 48 }
+})
+```
+
+Stage zero enables the title menu, stage selector and controls screen. Positive stage numbers select scrolling playfield art. For equal-width strips, count columns from 1 on the left. Omit both column fields for a whole image.
+
+Frame rectangles use source pixels measured from the top left. The `pixels` field sets the pixel-art resolution. Animations loop in order and take a tick count per frame (10 ticks at 120 Hz gives 12 frames per second). The game clock stops during pause. Changing the art leaves collision sizes unchanged.
+
+Use `player`, `shot`, `pickup`, `focus`, `star`, `blue_orb`, `pearl`, `enemy.<wave name>` or `boss.<boss name>` as the first argument. See [the complete sprite definitions](../../games/thirteenth-bell/sprites.lua) for examples.

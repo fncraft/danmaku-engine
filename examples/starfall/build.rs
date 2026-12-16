@@ -24,8 +24,9 @@ fn main() {
     let mut keys = BTreeSet::new();
     for row in &rows {
         let field = match row["op"].as_str() {
+            Some("game") => "theme",
             Some("say") => "portrait",
-            Some("music") => "file",
+            Some("music" | "sprite" | "background") => "file",
             _ => continue,
         };
         if let Some(key) = row[field].as_str() {

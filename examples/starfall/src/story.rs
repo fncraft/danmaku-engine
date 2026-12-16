@@ -4,9 +4,10 @@ use crate::rules::{self, Game};
 use anyhow::Context;
 use anyhow::{Result, bail, ensure};
 use danmaku_app::{
-    Atlas, AtlasBuilder, Soundtrack,
+    Animation, Atlas, AtlasBuilder, Soundtrack,
     danmaku_game::{GameRules, RunConfig, danmaku::Layer},
     engine_audio::TrackId,
+    engine_render::{Backdrop, Image},
     script::Campaign,
 };
 use std::collections::BTreeMap;
@@ -32,7 +33,77 @@ pub fn create(folder: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+pub struct Sprites {
+    clips: BTreeMap<u16, Animation>,
+    pub player: Option<u16>,
+    pub pickup: Option<u16>,
+    pub focus: Option<u16>,
+    pub shot: Option<u16>,
+    pub bullets: [Option<u16>; 3],
+    pub enemies: BTreeMap<String, u16>,
+    pub bosses: BTreeMap<String, u16>,
+}
+
+impl Sprites {
+    pub fn at(&self, index: u16, tick: u64) -> u16 {
+        self.clips
+            .get(&index)
+            .and_then(|clip| clip.at(tick))
+            .map_or(index, |f| f.index)
+    }
+
+    fn new(atlas: &Atlas, campaign: &Campaign) -> Result<Self> {
+        let mut clips = BTreeMap::new();
+        for (name, &(ticks, count)) in &campaign.clips {
+            let first = atlas.frame(name)?;
+            let mut frames = vec![first];
+            for i in 2..=count {
+                frames.push(atlas.frame(&format!("{name}#{i}"))?);
+            }
+            clips.insert(
+                first.index,
+                Animation {
+                    frames,
+                    ticks_per_frame: ticks.into(),
+                    looping: true,
+                },
+            );
+        }
+        let find = |name| atlas.frame(name).ok().map(|f| f.index);
+        let named = |prefix| {
+            atlas
+                .names()
+                .iter()
+                .filter_map(|s| {
+                    if s.contains('#') {
+                        return None;
+                    }
+                    Some((s.strip_prefix(prefix)?.to_owned(), find(s)?))
+                })
+                .collect()
+        };
+        Ok(Self {
+            clips,
+            player: find("player"),
+            pickup: find("pickup"),
+            focus: find("focus"),
+            shot: find("shot"),
+            bullets: ["star", "blue_orb", "pearl"].map(find),
+            enemies: named("enemy."),
+            bosses: named("boss."),
+        })
+    }
+}
+
 pub struct Story {
+    pub campaign: Campaign,
+    pub paintings: BTreeMap<usize, Image>,
+    pub backdrops: BTreeMap<usize, Backdrop>,
+    pub sprites: Sprites,
+    pub hero: Option<String>,
+    pub cast: BTreeMap<String, String>,
+    pub portrait_count: usize,
     pub title: String,
     pub subtitle: String,
     pub path: Option<String>,
@@ -89,7 +160,37 @@ impl Story {
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| anyhow::anyhow!("unknown embedded asset: {name}"))
         };
+        let mut paintings = BTreeMap::new();
+        let mut images = BTreeMap::new();
+        for (&stage, (file, col, cols)) in &campaign.backgrounds {
+            if !images.contains_key(file) {
+                let image = danmaku_app::decode_png(&asset(file)?)?;
+                ensure!(
+                    image.width <= 2048 && image.height <= 2048,
+                    "{file}: maximum background size is 2048 x 2048"
+                );
+                images.insert(file, image);
+            }
+            let source = &images[file];
+            let width = source.width / u32::from(*cols);
+            ensure!(
+                width > 0 && source.width.is_multiple_of((*cols).into()),
+                "{file}: expected equal-width background columns"
+            );
+            let mut tile = Image::transparent(width, source.height);
+            let start = width * u32::from(*col - 1);
+            for row in 0..source.height {
+                let offset = ((row * source.width + start) * 4) as usize;
+                let dst = (row * width * 4) as usize;
+                let n = (width * 4) as usize;
+                tile.rgba[dst..dst + n].copy_from_slice(&source.rgba[offset..offset + n]);
+            }
+            paintings.insert(usize::from(stage), tile);
+        }
         let mut builder = AtlasBuilder::default();
+        for (file, regions) in &campaign.sheets {
+            builder.add_regions(file, &asset(file)?, regions)?;
+        }
         ensure!(campaign.portraits.len() <= 10, "at most ten portraits");
         for name in &campaign.portraits {
             ensure!(name.ends_with(".png"), "expected a .png portrait: {name}");
@@ -118,11 +219,18 @@ impl Story {
         #[cfg(target_arch = "wasm32")]
         ensure!(output.is_none(), "export requires native build");
         let mut game: Game = campaign.start(config);
-        game.rules.configure(campaign.gameplay);
+        game.rules.configure(campaign.gameplay.clone());
         Ok((
             Self {
-                title: campaign.title.unwrap_or_else(|| "Starfall".into()),
-                subtitle: campaign.subtitle.unwrap_or_default(),
+                paintings,
+                backdrops: BTreeMap::new(),
+                sprites: Sprites::new(&atlas, &campaign)?,
+                hero: campaign.hero.clone(),
+                cast: campaign.cast.clone(),
+                portrait_count: campaign.portraits.len(),
+                title: campaign.title.clone().unwrap_or_else(|| "Starfall".into()),
+                subtitle: campaign.subtitle.clone().unwrap_or_default(),
+                campaign,
                 path,
                 atlas,
                 upload: true,
@@ -271,4 +379,112 @@ mod tests {
         assert_eq!(app.game.as_ref().unwrap().state_hash(), before);
         assert!(app.story.as_ref().unwrap().error.is_some());
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn thirteenth_bell_plays_through_all_three_stages() {
+    use danmaku_app::danmaku_game::{InputFrame as Key, Outcome};
+    let path = format!(
+        "{}/../../games/thirteenth-bell/main.lua",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (story, mut run) = Story::load(Some(path), &RunConfig::default(), None, false).unwrap();
+    assert_eq!(
+        (story.cast.len(), story.tracks.len(), run.stage_count()),
+        (4, 3, 3)
+    );
+    use crate::{MenuInput, Screen, Starfall};
+    assert_eq!(story.paintings.len(), 4);
+    let mut app = Starfall::new();
+    app.story = Some(story);
+    app.home();
+    assert!(app.has_cover());
+    let mut quit = false;
+    app.draw_screens();
+    app.choose(2, MenuInput::Confirm, &mut quit);
+    assert!(matches!(app.screen, Screen::Controls));
+    app.draw_screens();
+    app.choose(0, MenuInput::Back, &mut quit);
+    app.choose(1, MenuInput::Confirm, &mut quit);
+    assert!(matches!(app.screen, Screen::Chapters { .. }));
+    app.draw_screens();
+    app.choose(1, MenuInput::Confirm, &mut quit);
+    assert_eq!(app.game.as_ref().unwrap().stage_index, 1);
+    app.home();
+    app.choose(0, MenuInput::Confirm, &mut quit);
+    assert_eq!(app.game.as_ref().unwrap().stage_index, 0);
+    assert!(!quit);
+    let story = app.story.unwrap();
+    let sprites = &story.sprites;
+    assert_eq!(sprites.clips.len(), 7);
+    let player = sprites.player.unwrap();
+    assert_ne!(sprites.at(player, 0), sprites.at(player, 10));
+    assert_eq!(sprites.at(player, 0), sprites.at(player, 40));
+    assert!(
+        sprites.player.is_some()
+            && sprites.shot.is_some()
+            && sprites.focus.is_some()
+            && sprites.pickup.is_some()
+    );
+    assert!(sprites.bullets.iter().all(Option::is_some));
+    let mut phases = std::collections::BTreeSet::new();
+    let mut speakers = std::collections::BTreeSet::new();
+    let mut ending = false;
+    let mut bomb = false;
+    for tick in 0..120 * 310 {
+        let input = if let Some(scene) = &run.dialogue {
+            let line = scene.line();
+            if let Some(portrait) = &line.portrait {
+                assert!(story.atlas.frame(portrait).is_ok());
+                speakers.insert(line.speaker.clone());
+            }
+            ending |= line.text.contains("THE END");
+            if tick % 2 == 0 { Key::SHOOT } else { Key::NONE }
+        } else {
+            for e in &run.enemies.enemies {
+                assert!(sprites.enemies.contains_key(&e.kind.name));
+            }
+            let [x, y] = run.player.position.to_f32();
+            let target = if let Some(boss) = &run.boss {
+                assert!(sprites.bosses.contains_key(&boss.def.name));
+                phases.insert(boss.current_phase().pattern.0);
+                boss.position.to_f32()[0]
+            } else {
+                360.
+            };
+            let mut k = Key::SHOOT | Key::FOCUS;
+            if target - x > 2. {
+                k |= Key::RIGHT;
+            }
+            if x - target > 2. {
+                k |= Key::LEFT;
+            }
+            let danger = run.player.invulnerable == 0
+                && run.bullets.positions().iter().any(|p| {
+                    let [bx, by] = p.to_f32();
+                    (bx - x).abs() < 12. && (by - y).abs() < 15.
+                });
+            bomb = !bomb && danger;
+            if bomb {
+                k |= crate::rules::BOMB;
+            }
+            k
+        };
+        run.tick(input);
+        if run.outcome.is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        run.outcome,
+        Some(Outcome::StageClear),
+        "stage {}, {} misses, {} phases",
+        run.stage_index + 1,
+        run.stats.misses,
+        phases.len()
+    );
+    assert_eq!((speakers.len(), phases.len()), (4, 7));
+    assert!(ending);
+    assert_eq!(run.bullets.dropped_spawns(), 0);
 }

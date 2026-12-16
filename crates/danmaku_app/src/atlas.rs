@@ -76,6 +76,14 @@ impl Animation {
     }
 }
 
+/// One source rectangle in a Lua sprite sheet, centred on a square pixel grid.
+#[derive(Clone, Debug)]
+pub struct SpriteRegion {
+    pub name: String,
+    pub rect: [u16; 4],
+    pub pixels: u8,
+}
+
 /// Collects sheets and portraits, then composes them into one [`Atlas`].
 pub struct AtlasBuilder {
     sheet_size: u32,
@@ -191,6 +199,56 @@ impl AtlasBuilder {
         Ok(self)
     }
 
+    /// Repack arbitrary artwork into 64-pixel slots. A transparent square
+    /// around each source rectangle preserves its aspect ratio at draw time.
+    pub fn add_regions(&mut self, label: &str, png: &[u8], regions: &[SpriteRegion]) -> Result<()> {
+        let cols = self.sheet_size / 64;
+        ensure!(
+            cols > 0 && regions.len() <= (cols * cols) as usize,
+            "{label}: too many sprite regions"
+        );
+        let src = decode_png(png).with_context(|| format!("decoding {label}"))?;
+        let mut sheet = Image::transparent(self.sheet_size, self.sheet_size);
+        let mut frames = Map::new();
+        for (index, region) in regions.iter().enumerate() {
+            let name = &region.name;
+            let [x, y, w, h] = region.rect.map(u32::from);
+            let side = w.max(h);
+            let px = u32::from(region.pixels);
+            ensure!(
+                w > 0 && h > 0 && side <= 2048 && x + w <= src.width && y + h <= src.height,
+                "{label}: invalid source rectangle for {name}"
+            );
+            ensure!(
+                (1..=64).contains(&px) && !frames.contains_key(name),
+                "{label}: invalid or duplicate sprite {name}"
+            );
+            let mut cell = Image::transparent(side, side);
+            for row in 0..h {
+                let from = (4 * ((y + row) * src.width + x)) as usize;
+                let to = (4 * (((side - h) / 2 + row) * side + (side - w) / 2)) as usize;
+                let bytes = 4 * w as usize;
+                cell.rgba[to..to + bytes].copy_from_slice(&src.rgba[from..from + bytes]);
+            }
+            let tile = downscale(&cell, px, 0);
+            ensure!(
+                lowest_opaque_row(&tile).is_some(),
+                "{label}: empty sprite {name}"
+            );
+            let left = index as u32 % cols * 64;
+            let top = index as u32 / cols * 64;
+            blit(&mut sheet, &tile, left, top)?;
+            frames.insert(
+                name.clone(),
+                serde_json::json!({"x":left,"y":top,"w":px,"h":px,"pivot":[px/2,px/2]}),
+            );
+        }
+        let manifest =
+            serde_json::json!({"size":[self.sheet_size,self.sheet_size],"frames":frames});
+        self.add_sheet_image(label, sheet, &manifest.to_string())?;
+        Ok(())
+    }
+
     /// Add a portrait to the row beneath the sheets, downscaled to `size`
     /// × `size` and pivoted at the middle of its lowest opaque row (its
     /// feet). All portraits must share one size. Returns its frame, also
@@ -201,7 +259,10 @@ impl AtlasBuilder {
             "{name}: portraits must all be {} pixels",
             self.row_size
         );
-        ensure!(!self.names.iter().any(|n| n == name), "{name} is defined twice");
+        ensure!(
+            !self.names.iter().any(|n| n == name),
+            "{name} is defined twice"
+        );
         let image = decode_png(png).with_context(|| format!("decoding {name}"))?;
         let small = downscale(&image, size, PORTRAIT_ALPHA_FLOOR);
         let feet = lowest_opaque_row(&small).with_context(|| format!("{name} is empty"))?;
@@ -239,7 +300,13 @@ impl AtlasBuilder {
         let width = (size * self.sheets.len() as u32)
             .max(self.row_size * self.row.len() as u32)
             .max(1);
-        let height = (row_y + if self.row.is_empty() { 0 } else { self.row_size }).max(1);
+        let height = (row_y
+            + if self.row.is_empty() {
+                0
+            } else {
+                self.row_size
+            })
+        .max(1);
         ensure!(
             width <= MAX_ATLAS_WIDTH,
             "the atlas would be {width} pixels wide; WebGL2 only guarantees {MAX_ATLAS_WIDTH}"
@@ -259,7 +326,13 @@ impl AtlasBuilder {
         let rects = self
             .rects
             .into_iter()
-            .map(|r| if r[1] == u32::MAX { [r[0], row_y, r[2], r[3]] } else { r })
+            .map(|r| {
+                if r[1] == u32::MAX {
+                    [r[0], row_y, r[2], r[3]]
+                } else {
+                    r
+                }
+            })
             .collect();
         Ok(Atlas {
             image,
@@ -452,7 +525,8 @@ mod tests {
     #[test]
     fn sheets_sit_side_by_side_with_portraits_beneath() {
         let mut b = AtlasBuilder::new(8);
-        b.add_sheet_image("one", sheet([1, 0, 0, 255]), JSON).unwrap();
+        b.add_sheet_image("one", sheet([1, 0, 0, 255]), JSON)
+            .unwrap();
         let second = JSON.replace("\"a\"", "\"c\"").replace("\"b\"", "\"d\"");
         let second = second.replace("\"spin\"", "\"turn\"");
         b.add_sheet_image("two", sheet([2, 0, 0, 255]), &second)
@@ -465,7 +539,11 @@ mod tests {
         assert_eq!(atlas.rects[c.index as usize], [8, 0, 4, 4]);
         assert_eq!(atlas.rects[p.index as usize], [0, 8, 4, 4]);
         assert_eq!(p.pivot, [2.0, 3.0], "pivoted at its feet");
-        assert_eq!(atlas.image.rgba[(8 * 4) as usize], 2, "second sheet at x = 8");
+        assert_eq!(
+            atlas.image.rgba[(8 * 4) as usize],
+            2,
+            "second sheet at x = 8"
+        );
 
         let a = atlas.frame("a").unwrap();
         assert_eq!(a.radius, Some(1.5));
@@ -479,7 +557,10 @@ mod tests {
     #[test]
     fn mistakes_are_reported() {
         let mut b = AtlasBuilder::new(8);
-        assert!(b.add_sheet_image("big", Image::transparent(16, 16), JSON).is_err());
+        assert!(
+            b.add_sheet_image("big", Image::transparent(16, 16), JSON)
+                .is_err()
+        );
         b.add_sheet_image("one", sheet([0; 4]), JSON).unwrap();
         assert!(
             b.add_sheet_image("again", sheet([0; 4]), JSON).is_err(),
