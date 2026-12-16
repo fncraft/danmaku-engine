@@ -5,5 +5,6 @@ pub mod compile;
 pub mod inspector;
 pub mod model;
 pub mod preview_panel;
+pub mod project_io;
 pub mod setup_panel;
 pub mod sim;

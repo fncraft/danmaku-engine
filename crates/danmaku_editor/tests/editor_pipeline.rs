@@ -5,6 +5,7 @@ use danmaku_editor::compile::{
     import_campaign_json, import_pattern_json,
 };
 use danmaku_editor::model::{AttackPreset, DiagramProject, NodeKind};
+use danmaku_editor::project_io::{GameTemplate, create_game_folder, open_game_folder, save_game_folder};
 use danmaku_editor::sim::{LiveSim, PreviewMode, start_campaign_run};
 use std::path::Path;
 
@@ -260,4 +261,59 @@ fn attack_presets_and_weapon_spread_compile_cleanly() {
         rep.global_errors
     );
     export_lua("main.lua", &rep.lua_source).expect("presets export valid Lua");
+}
+
+#[test]
+fn create_open_and_save_game_folder_end_to_end() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+
+    // Opening `games/easy-mode` directly as a folder finds main.lua and preserves assets!
+    let easy = open_game_folder(&workspace.join("games/easy-mode")).expect("open easy-mode folder");
+    assert_eq!(easy.project_dir.as_deref(), Some(workspace.join("games/easy-mode").as_path()));
+    assert!(easy.project.assets.sprite("player").is_some());
+
+    // Creating a brand-new game folder scaffolds game.dmkgraph.json, main.lua, and art/ dirs
+    let temp_root = std::env::temp_dir().join(format!(
+        "danmaku-studio-folder-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_root);
+    std::fs::create_dir_all(&temp_root).unwrap();
+
+    let created = create_game_folder(
+        &temp_root,
+        "sky-harbor",
+        "Sky Harbor",
+        GameTemplate::FullStarter,
+        true,
+    )
+    .expect("create game folder");
+    let game_dir = created.project_dir.as_ref().unwrap();
+    assert!(game_dir.join("game.dmkgraph.json").is_file());
+    assert!(game_dir.join("main.lua").is_file());
+    assert!(game_dir.join("art/enemies").is_dir());
+
+    // Verify the generated main.lua inside the new folder compiles cleanly via real engine export_file!
+    let compiled_json = export_file(&game_dir.join("main.lua")).expect("new folder main.lua compiles");
+    let campaign = Campaign::with_libraries(
+        &compiled_json,
+        base_pattern_library,
+        BUILTIN_ENEMIES,
+        Layer(1),
+    )
+    .expect("new folder campaign valid");
+    assert_eq!(campaign.title.as_deref(), Some("Sky Harbor"));
+
+    // Re-opening the folder loads game.dmkgraph.json seamlessly and saving keeps both files in sync
+    let reopened = open_game_folder(game_dir).expect("reopen created folder");
+    assert_eq!(reopened.project, created.project);
+    let rep = compile_project(&reopened.project);
+    assert!(rep.is_ok());
+    save_game_folder(game_dir, &reopened.project, &rep).expect("save folder");
+
+    let _ = std::fs::remove_dir_all(&temp_root);
 }

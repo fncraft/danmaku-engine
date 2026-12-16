@@ -4,13 +4,13 @@ use anyhow::{Context, Result};
 use danmaku_editor::assets_cache::AssetCache;
 use danmaku_editor::assets_panel::{AssetsUiState, show_assets_panel};
 use danmaku_editor::canvas::{CanvasState, show_canvas};
-use danmaku_editor::compile::{
-    CompileReport, compile_project_with_dir, export_pattern_json, import_campaign_json,
-    import_pattern_json,
-};
+use danmaku_editor::compile::{CompileReport, compile_project_with_dir, export_pattern_json};
 use danmaku_editor::inspector::show_inspector;
 use danmaku_editor::model::*;
 use danmaku_editor::preview_panel::{PreviewState, show_preview_panel};
+use danmaku_editor::project_io::{
+    GameTemplate, LoadedProject, create_game_folder, open_game_folder, open_path, save_game_folder,
+};
 use danmaku_editor::setup_panel::{SetupUiState, show_setup_dashboard};
 use danmaku_editor::sim::{LiveSim, PreviewMode};
 use egui::{Color32, Key, RichText, TextEdit};
@@ -20,6 +20,35 @@ use std::path::{Path, PathBuf};
 enum CodeViewTab {
     Lua,
     CampaignJson,
+}
+
+struct NewFolderModal {
+    parent_dir: PathBuf,
+    folder_name: String,
+    game_title: String,
+    template: GameTemplate,
+    with_art_dirs: bool,
+    error: Option<String>,
+}
+
+impl NewFolderModal {
+    fn open_default(current_dir: Option<&Path>) -> Self {
+        let fallback = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let parent_dir = current_dir
+            .and_then(|d| d.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| {
+                let games = fallback.join("games");
+                if games.is_dir() { games } else { fallback }
+            });
+        Self {
+            parent_dir,
+            folder_name: "my-danmaku".into(),
+            game_title: "My Danmaku".into(),
+            template: GameTemplate::FullStarter,
+            with_art_dirs: true,
+            error: None,
+        }
+    }
 }
 
 struct StudioApp {
@@ -39,6 +68,7 @@ struct StudioApp {
     auto_reload: bool,
     show_code_drawer: bool,
     code_tab: CodeViewTab,
+    new_folder_modal: Option<NewFolderModal>,
     toast: Option<(String, bool)>,
     needs_fit: bool,
 }
@@ -87,6 +117,7 @@ impl StudioApp {
             auto_reload: true,
             show_code_drawer: false,
             code_tab: CodeViewTab::Lua,
+            new_folder_modal: None,
             toast: None,
             needs_fit: true,
         }
@@ -262,71 +293,58 @@ impl StudioApp {
         }
     }
 
+    fn apply_loaded(&mut self, loaded: LoadedProject) {
+        self.load_project(
+            loaded.project,
+            loaded.graph_path,
+            loaded.project_dir,
+            &loaded.label,
+        );
+    }
+
+    fn save_current(&mut self) {
+        if let Some(dir) = self.asset_cache.project_dir.clone() {
+            match save_game_folder(&dir, &self.project, &self.report) {
+                Ok(graph_path) => {
+                    self.dirty = false;
+                    self.current_path = Some(graph_path);
+                    self.set_toast(
+                        format!("Saved game.dmkgraph.json + main.lua in {}", dir.display()),
+                        false,
+                    );
+                }
+                Err(e) => self.set_toast(format!("Save failed: {e:#}"), true),
+            }
+        } else if let Some(path) = self.current_path.clone() {
+            self.save_to(path);
+        } else if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            self.asset_cache.set_project_dir(Some(dir.clone()));
+            match save_game_folder(&dir, &self.project, &self.report) {
+                Ok(graph_path) => {
+                    self.dirty = false;
+                    self.current_path = Some(graph_path);
+                    self.set_toast(format!("Saved game folder in {}", dir.display()), false);
+                }
+                Err(e) => self.set_toast(format!("Save failed: {e:#}"), true),
+            }
+        }
+    }
+
+    fn open_folder_dialog(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            match open_game_folder(&dir) {
+                Ok(loaded) => self.apply_loaded(loaded),
+                Err(e) => self.set_toast(format!("Open folder failed: {e:#}"), true),
+            }
+        }
+    }
+
     fn open_any_file(&mut self, path: PathBuf) {
-        let dir = path.parent().map(Path::to_path_buf);
-        match load_file_as_project(&path) {
-            Ok((proj, graph_path, label)) => self.load_project(proj, graph_path, dir, &label),
+        match open_path(&path) {
+            Ok(loaded) => self.apply_loaded(loaded),
             Err(e) => self.set_toast(format!("Open failed: {e:#}"), true),
         }
     }
-}
-
-fn load_file_as_project(path: &Path) -> Result<(DiagramProject, Option<PathBuf>, String)> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("imported")
-        .to_owned();
-
-    if ext == "lua" {
-        let json = danmaku_app::script::export_file(path)?;
-        let proj = import_campaign_json(&json)?;
-        return Ok((proj, None, format!("Imported Lua: {}", path.display())));
-    }
-
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-
-    if let Ok(proj) = serde_json::from_str::<DiagramProject>(&text)
-        && !proj.nodes.is_empty()
-    {
-        return Ok((
-            proj,
-            Some(path.to_owned()),
-            format!("Opened {}", path.display()),
-        ));
-    }
-
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
-        && let Some(arr) = val.as_array()
-        && let Some(first) = arr.first().and_then(|v| v.as_object())
-    {
-        if first.contains_key("op") {
-            let proj = import_campaign_json(&text)?;
-            return Ok((
-                proj,
-                None,
-                format!("Imported Campaign JSON: {}", path.display()),
-            ));
-        }
-        if first.contains_key("shape") {
-            let proj = import_pattern_json(&stem, &text)?;
-            return Ok((
-                proj,
-                None,
-                format!("Imported Pattern JSON: {}", path.display()),
-            ));
-        }
-    }
-
-    anyhow::bail!(
-        "Unrecognized file format (expected .dmkgraph.json, campaign .json, pattern .json, or .lua)"
-    )
 }
 
 impl eframe::App for StudioApp {
@@ -334,6 +352,7 @@ impl eframe::App for StudioApp {
         self.ensure_valid_view();
 
         if !ui.ctx().egui_wants_keyboard_input() {
+            let save = ui.input(|i| i.modifiers.command && i.key_pressed(Key::S));
             let undo = ui.input(|i| {
                 i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z)
             });
@@ -341,7 +360,9 @@ impl eframe::App for StudioApp {
                 i.modifiers.command
                     && ((i.modifiers.shift && i.key_pressed(Key::Z)) || i.key_pressed(Key::Y))
             });
-            if undo {
+            if save {
+                self.save_current();
+            } else if undo {
                 self.undo();
             } else if redo {
                 self.redo();
@@ -359,40 +380,18 @@ impl eframe::App for StudioApp {
                 ui.separator();
 
                 ui.menu_button("File", |ui| {
-                    if ui.button("New: Full Game Starter").clicked() {
-                        self.load_project(
-                            DiagramProject::starter_demo(),
-                            None,
-                            None,
-                            "Loaded Full Game Starter",
-                        );
+                    if ui.button("📁+ New Game Folder…").clicked() {
+                        self.new_folder_modal = Some(NewFolderModal::open_default(
+                            self.asset_cache.project_dir.as_deref(),
+                        ));
                         ui.close();
                     }
-                    if ui.button("New: Pattern Sandbox").clicked() {
-                        self.load_project(
-                            DiagramProject::pattern_sandbox(),
-                            None,
-                            None,
-                            "Loaded Pattern Sandbox",
-                        );
+                    if ui.button("📁 Open Game Folder…").clicked() {
                         ui.close();
+                        self.open_folder_dialog();
                     }
-                    if ui.button("New: Blank Game").clicked() {
-                        let mut p = DiagramProject::empty();
-                        p.add_node([40.0, 40.0], NodeKind::Game(GameData::default()));
-                        p.add_node([300.0, 40.0], NodeKind::Player(PlayerData::default()));
-                        let pat = p.add_node([40.0, 200.0], NodeKind::Pattern(PatternData { name: "spiral".into() }));
-                        p.append_attack_preset(pat, AttackPreset::Spiral);
-                        let st = p.add_node([40.0, 40.0], NodeKind::Stage(StageData::default()));
-                        let end = p.add_node([340.0, 40.0], NodeKind::StageEnd);
-                        p.connect_raw(st, 0, end, 0);
-                        p.auto_layout();
-                        self.load_project(p, None, None, "Created Blank Game");
-                        ui.close();
-                    }
-                    ui.separator();
                     if ui
-                        .button("Open / Import (.lua, .json, .dmkgraph.json)...")
+                        .button("Open Single File (.lua, .json, .dmkgraph.json)…")
                         .clicked()
                     {
                         ui.close();
@@ -403,17 +402,29 @@ impl eframe::App for StudioApp {
                             self.open_any_file(path);
                         }
                     }
-                    if ui.button("Save Diagram").clicked() {
+                    ui.separator();
+                    if ui.button("New In-Memory: Full Game Starter").clicked() {
+                        self.load_project(
+                            DiagramProject::starter_demo(),
+                            None,
+                            None,
+                            "Loaded Full Game Starter",
+                        );
                         ui.close();
-                        if let Some(path) = self.current_path.clone() {
-                            self.save_to(path);
-                        } else if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("game.dmkgraph.json")
-                            .add_filter("Danmaku Graph", &["json"])
-                            .save_file()
-                        {
-                            self.save_to(path);
-                        }
+                    }
+                    if ui.button("New In-Memory: Pattern Sandbox").clicked() {
+                        self.load_project(
+                            DiagramProject::pattern_sandbox(),
+                            None,
+                            None,
+                            "Loaded Pattern Sandbox",
+                        );
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("💾 Save Game Folder (Cmd/Ctrl+S)").clicked() {
+                        ui.close();
+                        self.save_current();
                     }
                     if ui.button("Save Diagram As...").clicked() {
                         ui.close();
@@ -460,6 +471,32 @@ impl eframe::App for StudioApp {
                     }
                 });
 
+                if ui
+                    .button("📁 Open Folder")
+                    .on_hover_text("Open an existing game folder (loads game.dmkgraph.json, main.lua, or art/)")
+                    .clicked()
+                {
+                    self.open_folder_dialog();
+                }
+                if ui
+                    .button("📁+ New Folder")
+                    .on_hover_text("Create a new game folder with game.dmkgraph.json, main.lua, and art/")
+                    .clicked()
+                {
+                    self.new_folder_modal = Some(NewFolderModal::open_default(
+                        self.asset_cache.project_dir.as_deref(),
+                    ));
+                }
+                let save_lbl = if self.dirty { "💾 Save*" } else { "💾 Save" };
+                if ui
+                    .button(save_lbl)
+                    .on_hover_text("Save game.dmkgraph.json + main.lua (Cmd/Ctrl+S)")
+                    .clicked()
+                {
+                    self.save_current();
+                }
+                ui.separator();
+
                 if ui.button("Undo").on_hover_text("Cmd/Ctrl+Z").clicked() {
                     self.undo();
                 }
@@ -490,11 +527,16 @@ impl eframe::App for StudioApp {
                 ui.toggle_value(&mut self.show_code_drawer, "</> Code");
                 if ui
                     .button("▶ Run in Engine")
-                    .on_hover_text("Export temporary main.lua and launch in the full wgpu danmaku runner")
+                    .on_hover_text("Launch this game folder (or a temp main.lua) in the full wgpu danmaku runner")
                     .clicked()
                 {
                     if self.report.is_ok() {
-                        match launch_in_engine(&self.report.lua_source) {
+                        match launch_in_engine(
+                            &self.report.lua_source,
+                            self.asset_cache.project_dir.as_deref(),
+                            &self.project,
+                            &self.report,
+                        ) {
                             Ok(msg) => self.set_toast(msg, false),
                             Err(e) => self.set_toast(format!("Launch failed: {e:#}"), true),
                         }
@@ -580,6 +622,20 @@ impl eframe::App for StudioApp {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(4.0);
+                    if let Some(dir) = &self.asset_cache.project_dir {
+                        let name = dir
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("game");
+                        ui.label(
+                            RichText::new(format!("📁 {name}"))
+                                .small()
+                                .strong()
+                                .color(Color32::from_rgb(155, 225, 180)),
+                        )
+                        .on_hover_text(dir.display().to_string());
+                        ui.separator();
+                    }
                     if ui
                         .selectable_label(
                             self.view == EditorView::Setup,
@@ -988,14 +1044,115 @@ impl eframe::App for StudioApp {
                     }
                 });
         }
+
+        // 7. Create New Game Folder modal dialog
+        let mut created_folder: Option<LoadedProject> = None;
+        let mut close_modal = false;
+        if let Some(modal) = &mut self.new_folder_modal {
+            egui::Window::new("Create New Game Folder")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(430.0);
+                    egui::Grid::new("new_folder_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Parent Folder");
+                            ui.horizontal(|ui| {
+                                ui.monospace(modal.parent_dir.display().to_string());
+                                if ui.button("Browse…").clicked()
+                                    && let Some(dir) = rfd::FileDialog::new()
+                                        .set_directory(&modal.parent_dir)
+                                        .pick_folder()
+                                {
+                                    modal.parent_dir = dir;
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("Folder Name");
+                            ui.text_edit_singleline(&mut modal.folder_name);
+                            ui.end_row();
+
+                            ui.label("Game Title");
+                            ui.text_edit_singleline(&mut modal.game_title);
+                            ui.end_row();
+
+                            ui.label("Starter Template");
+                            egui::ComboBox::from_id_salt("new_folder_tpl")
+                                .width(270.0)
+                                .selected_text(modal.template.label())
+                                .show_ui(ui, |ui| {
+                                    for tpl in GameTemplate::ALL {
+                                        ui.selectable_value(&mut modal.template, tpl, tpl.label());
+                                    }
+                                });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(4.0);
+                    ui.checkbox(
+                        &mut modal.with_art_dirs,
+                        "Create art/ subfolders (enemies/, bosses/, portraits/) and enable assets(\"art\")",
+                    );
+                    let preview_path = modal.parent_dir.join(modal.folder_name.trim());
+                    ui.weak(format!("Will create: {}", preview_path.display()));
+
+                    if let Some(err) = &modal.error {
+                        ui.add_space(4.0);
+                        ui.colored_label(Color32::from_rgb(255, 110, 120), err);
+                    }
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Create & Open Folder").clicked() {
+                            match create_game_folder(
+                                &modal.parent_dir,
+                                &modal.folder_name,
+                                &modal.game_title,
+                                modal.template,
+                                modal.with_art_dirs,
+                            ) {
+                                Ok(loaded) => {
+                                    created_folder = Some(loaded);
+                                    close_modal = true;
+                                }
+                                Err(e) => modal.error = Some(format!("{e:#}")),
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close_modal = true;
+                        }
+                    });
+                });
+        }
+        if close_modal {
+            self.new_folder_modal = None;
+        }
+        if let Some(loaded) = created_folder {
+            self.apply_loaded(loaded);
+        }
     }
 }
 
-fn launch_in_engine(lua_source: &str) -> Result<String> {
-    let dir = std::env::temp_dir().join("danmaku-studio-run");
-    std::fs::create_dir_all(&dir)?;
-    let script = dir.join("main.lua");
-    std::fs::write(&script, lua_source)?;
+fn launch_in_engine(
+    lua_source: &str,
+    project_dir: Option<&Path>,
+    project: &DiagramProject,
+    report: &CompileReport,
+) -> Result<String> {
+    let script = if let Some(dir) = project_dir {
+        save_game_folder(dir, project, report)?;
+        dir.join("main.lua")
+    } else {
+        let dir = std::env::temp_dir().join("danmaku-studio-run");
+        std::fs::create_dir_all(&dir)?;
+        let p = dir.join("main.lua");
+        std::fs::write(&p, lua_source)?;
+        p
+    };
 
     let sibling = std::env::current_exe().ok().and_then(|p| {
         p.parent()
@@ -1007,14 +1164,14 @@ fn launch_in_engine(lua_source: &str) -> Result<String> {
             .arg(&script)
             .spawn()
             .with_context(|| format!("spawning {}", bin.display()))?;
-        return Ok(format!("Launched in {}", bin.display()));
+        return Ok(format!("Launched {} in engine", script.display()));
     }
     std::process::Command::new("cargo")
         .args(["run", "--bin", "danmaku", "--", "--script"])
         .arg(&script)
         .spawn()
         .context("spawning cargo run --bin danmaku")?;
-    Ok("Launched via cargo run --bin danmaku".into())
+    Ok(format!("Launched {} via cargo run", script.display()))
 }
 
 fn main() -> Result<()> {
@@ -1023,11 +1180,10 @@ fn main() -> Result<()> {
     let mut initial_dir = None;
 
     if let Some(arg) = std::env::args().nth(1) {
-        let p = PathBuf::from(arg);
-        initial_dir = p.parent().map(Path::to_path_buf);
-        let (proj, gp, _) = load_file_as_project(&p)?;
-        initial_project = proj;
-        initial_path = gp;
+        let loaded = open_path(Path::new(&arg))?;
+        initial_project = loaded.project;
+        initial_path = loaded.graph_path;
+        initial_dir = loaded.project_dir;
     }
 
     let options = eframe::NativeOptions {
