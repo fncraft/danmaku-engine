@@ -24,6 +24,8 @@ pub struct BulletTemplate {
     pub gravity: Vec2Fx,
     /// Change layer at this age.
     pub layer_change: Option<crate::LayerChange>,
+    /// Split or change course at this age.
+    pub transform: Option<crate::Transform>,
 }
 
 impl BulletTemplate {
@@ -37,6 +39,7 @@ impl BulletTemplate {
             acceleration: Fixed::ZERO,
             gravity: Vec2Fx::ZERO,
             layer_change: None,
+            transform: None,
         }
     }
 
@@ -56,6 +59,7 @@ impl BulletTemplate {
             layer: self.layer,
             sprite: self.sprite,
             layer_change: self.layer_change,
+            transform: self.transform,
         }
     }
 }

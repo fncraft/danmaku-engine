@@ -17,10 +17,19 @@ pub mod embedded {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn create(folder: &str) -> Result<()> {
+pub fn create(folder: &str, simple: bool) -> Result<()> {
     use std::{fs, path::Path};
     let root = Path::new(folder);
     fs::create_dir(root).with_context(|| format!("creating {folder} (choose a new directory)"))?;
+    if simple {
+        for &(name, bytes) in embedded::STARTER {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, bytes)?;
+        }
+        println!("Created {folder}/main.lua. Run it with: danmaku run {folder:?}");
+        return Ok(());
+    }
     fs::write(root.join("main.lua"), include_str!("../scripts/first.lua"))?;
     fs::write(root.join("setup.lua"), include_str!("../scripts/setup.lua"))?;
     for (name, bytes) in [
@@ -37,6 +46,11 @@ pub fn create(folder: &str) -> Result<()> {
 pub struct Sprites {
     clips: BTreeMap<u16, Animation>,
     pub player: Option<u16>,
+    pub left: Option<u16>,
+    pub right: Option<u16>,
+    pub focused: Option<u16>,
+    pub option: Option<u16>,
+    effect_frames: BTreeMap<String, u16>,
     pub pickup: Option<u16>,
     pub focus: Option<u16>,
     pub shot: Option<u16>,
@@ -51,6 +65,14 @@ impl Sprites {
             .get(&index)
             .and_then(|clip| clip.at(tick))
             .map_or(index, |f| f.index)
+    }
+
+    pub fn effect_frame(&self, name: &str, progress: f32) -> Option<u16> {
+        let index = *self.effect_frames.get(name)?;
+        Some(self.clips.get(&index).map_or(index, |clip| {
+            let frame = (progress * clip.frames.len() as f32) as usize;
+            clip.frames[frame.min(clip.frames.len() - 1)].index
+        }))
     }
 
     fn new(atlas: &Atlas, campaign: &Campaign) -> Result<Self> {
@@ -86,6 +108,14 @@ impl Sprites {
         Ok(Self {
             clips,
             player: find("player"),
+            left: find("player.left"),
+            right: find("player.right"),
+            focused: find("player.focused"),
+            option: find("option"),
+            effect_frames: ["bomb", "impact", "defeat", "phase"]
+                .into_iter()
+                .filter_map(|key| Some((key.to_owned(), find(key)?)))
+                .collect(),
             pickup: find("pickup"),
             focus: find("focus"),
             shot: find("shot"),
@@ -135,9 +165,9 @@ impl Story {
             #[cfg(target_arch = "wasm32")]
             Some(_) => bail!("use --story for the embedded campaign"),
         };
-        let campaign = Campaign::from_json(
+        let campaign = Campaign::with_libraries(
             &data,
-            rules::Starfall::library(config.difficulty),
+            rules::Starfall::library,
             &[&rules::DRONE, &rules::WARDEN],
             Layer(1),
         )?;
@@ -194,7 +224,8 @@ impl Story {
         ensure!(campaign.portraits.len() <= 10, "at most ten portraits");
         for name in &campaign.portraits {
             ensure!(name.ends_with(".png"), "expected a .png portrait: {name}");
-            builder.add_portrait(name, &asset(name)?, 192)?;
+            let size = campaign.ui.portrait_size.map_or(192, u32::from);
+            builder.add_portrait(name, &asset(name)?, size)?;
         }
         let atlas = builder.finish()?;
         let mut tracks = BTreeMap::new();
@@ -219,7 +250,8 @@ impl Story {
         #[cfg(target_arch = "wasm32")]
         ensure!(output.is_none(), "export requires native build");
         let mut game: Game = campaign.start(config);
-        game.rules.configure(campaign.gameplay.clone());
+        game.rules
+            .configure(campaign.gameplay_for(config.difficulty).clone());
         Ok((
             Self {
                 paintings,
@@ -316,6 +348,175 @@ mod tests {
         assert_eq!(a.outcome, Some(Outcome::StageClear));
         assert_eq!(a.state_hash(), b.state_hash());
         assert_eq!(saw, [true; 5]);
+    }
+
+    #[test]
+    fn simple_template_plays_through_survival_and_rewards() {
+        let path = format!(
+            "{}/examples/moon-garden/main.lua",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let cfg = RunConfig {
+            difficulty: crate::Difficulty::Easy,
+            invincible: true,
+            ..Default::default()
+        };
+        let (art, mut game) = Story::load(Some(path), &cfg, None, false).unwrap();
+        assert_eq!(game.stage_count(), 4);
+        assert!(art.has_cover());
+        assert_eq!(art.sprites.bosses.len(), 4);
+        assert_eq!(art.sprites.enemies.len(), 3);
+        assert_eq!(art.tracks.len(), 6);
+        assert_eq!(art.portrait_count, 5);
+        assert_eq!(art.paintings.len(), 5);
+        assert!(art.sprites.focused.is_some() && art.sprites.option.is_some());
+        assert_eq!(art.sprites.clips.len(), 9);
+        assert_eq!(game.rules.gameplay.satellites(false, 0).count(), 2);
+        assert_eq!(game.rules.gameplay.satellites(true, 80).count(), 4);
+        assert_eq!(
+            game.rules
+                .gameplay
+                .satellites(true, 0)
+                .next()
+                .unwrap()
+                .to_f32(),
+            [-22., 8.]
+        );
+        let mut encounters = 0;
+        let mut survival = 0;
+        let mut bombed = false;
+        for tick in 0..120 * 500 {
+            let mut input = InputFrame::NONE;
+            if game.dialogue.is_some() && tick % 2 == 0 {
+                input = InputFrame::SHOOT;
+            }
+            if game.events.boss_appeared {
+                encounters += 1;
+            }
+            if let Some(boss) = &game.boss {
+                let dx = (boss.position.x - game.player.position.x).to_f32();
+                if dx.abs() > 2. {
+                    input = if dx > 0. {
+                        InputFrame::RIGHT
+                    } else {
+                        InputFrame::LEFT
+                    };
+                }
+                if boss.state == danmaku_app::danmaku_game::boss::BossState::Combat {
+                    if boss.current_phase().survival {
+                        assert!(!boss.vulnerable());
+                        survival += 1;
+                    }
+                    if boss.current_phase().no_bomb && !bombed {
+                        input = crate::rules::BOMB;
+                        bombed = true;
+                    }
+                }
+            }
+            // Isolate the intentional bomb from misses by the stationary test player.
+            game.player.invulnerable = 2;
+            game.tick(input);
+            if game.outcome.is_some() {
+                break;
+            }
+        }
+        assert_eq!(game.outcome, Some(Outcome::StageClear));
+        assert!(bombed);
+        assert_eq!(encounters, 6);
+        assert!(survival >= 27 * 120);
+        assert_eq!(game.stats.clean_captures, game.stats.phases_captured - 1);
+        assert!(game.stats.clean_captures >= 1);
+        assert_eq!(game.bullets.dropped_spawns(), 0);
+    }
+
+    #[test]
+    fn hud_dialogue_switches_portrait_emphasis_and_respects_visibility() {
+        use danmaku_app::danmaku_game::dialogue::{Dialogue, Line};
+        let (mut story, mut run) =
+            Story::load(Some(sample()), &RunConfig::default(), None, false).unwrap();
+        story.campaign.ui.sides = Some(false);
+        story.campaign.ui.stage_title = false;
+        const LINES: &[Line] = &[
+            Line::new("Pip", "Hello")
+                .with_portrait("pip.png", false)
+                .with_speed(0),
+            Line::new("Lux", "Hi")
+                .with_portrait("lux.png", true)
+                .with_speed(0),
+            Line::new("", "Later").with_speed(0),
+            Line::new("Unknown", "No picture here."),
+        ];
+        run.dialogue = Dialogue::new(LINES);
+        let mut app = crate::Starfall::new();
+        app.story = Some(story);
+        app.game = Some(run);
+        app.screen = crate::Screen::Playing;
+        app.update_layout();
+        let draw = |app: &mut crate::Starfall| {
+            app.ui.clear();
+            app.draw_hud();
+            app.ui
+                .out
+                .iter()
+                .filter(|s| s.shape & 65535 == Shape::Image as u32)
+                .map(|s| (s.center[0], s.colour))
+                .collect::<Vec<_>>()
+        };
+        let advance = |app: &mut crate::Starfall| {
+            assert!(
+                !app.game
+                    .as_mut()
+                    .unwrap()
+                    .dialogue
+                    .as_mut()
+                    .unwrap()
+                    .tick(true)
+            );
+        };
+        let first = draw(&mut app);
+        assert_eq!(first.len(), 2);
+        assert!(first[0].0 < 270. && first[1].0 > 270.);
+        assert_eq!(first[0].1, u32::MAX);
+        assert_ne!(first[1].1, u32::MAX);
+        advance(&mut app);
+        let second = draw(&mut app);
+        assert_eq!(second[0].1, first[1].1);
+        assert_eq!(second[1].1, u32::MAX);
+        app.story.as_mut().unwrap().campaign.ui.portraits = false;
+        assert!(draw(&mut app).is_empty());
+        app.story.as_mut().unwrap().campaign.ui.portraits = true;
+        advance(&mut app);
+        assert!(draw(&mut app).is_empty());
+        advance(&mut app);
+        assert!(draw(&mut app).is_empty());
+    }
+
+    #[test]
+    fn compact_hud_keeps_the_playfield_and_restores_wide_menus() {
+        let (mut story, run) =
+            Story::load(Some(sample()), &RunConfig::default(), None, false).unwrap();
+        assert!(!story.show_sides());
+        story.hero = Some("Pip".into());
+        assert!(story.show_sides());
+        story.campaign.ui.sides = Some(false);
+        story.campaign.ui.stage_title = false;
+        assert!(!story.show_sides());
+        let mut app = crate::Starfall::new();
+        app.story = Some(story);
+        app.game = Some(run);
+        app.screen = crate::Screen::Playing;
+        app.update_layout();
+        assert_eq!(app.layout.canvas, [540., 720.]);
+        assert_eq!(app.layout.playfield_rect, app.layout.full_rect());
+        app.draw_hud();
+        assert!(!app.ui.out.is_empty());
+        app.ui.clear();
+        app.story.as_mut().unwrap().campaign.ui.hud = false;
+        app.draw_hud();
+        assert!(app.ui.out.is_empty());
+        app.home();
+        app.update_layout();
+        assert_eq!(app.layout.canvas, [1280., 720.]);
     }
 
     #[test]

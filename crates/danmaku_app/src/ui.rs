@@ -179,6 +179,135 @@ impl Ui {
         }
     }
 
+    /// Compact playfield dialogue. Portraits sit behind a fixed-height
+    /// window so their positions stay steady as the text wraps and scrolls.
+    pub fn hud_dialogue(
+        &mut self,
+        scene: &danmaku_game::dialogue::Dialogue,
+        rect: [f32; 4],
+        portraits: [Option<Frame>; 2],
+        hints: bool,
+    ) {
+        self.hud_dialogue_with(
+            scene,
+            rect,
+            portraits,
+            hints,
+            crate::script::PortraitLayout::Behind,
+            None,
+        );
+    }
+
+    /// [`hud_dialogue`](Self::hud_dialogue) with the portraits placed by
+    /// `layout` and, if given, `size` units tall.
+    pub fn hud_dialogue_with(
+        &mut self,
+        scene: &danmaku_game::dialogue::Dialogue,
+        [x, y, w, h]: [f32; 4],
+        portraits: [Option<Frame>; 2],
+        hints: bool,
+        layout: crate::script::PortraitLayout,
+        size: Option<f32>,
+    ) {
+        let line = scene.line();
+        let scale = 2.;
+        let left = x + 12.;
+        let width = w - 24.;
+        let height = 152.;
+        let top = y + h - height - 12.;
+        let pad = 16.;
+        let cols = ((width - 2. * pad) / (text::ADVANCE * scale)) as usize;
+        if cols < 2 || h < height + 48. {
+            return;
+        }
+
+        let auto = (w * 0.25).min((top - y - 40.) * 0.5);
+        let above = layout == crate::script::PortraitLayout::Above;
+        let half = match (above, size) {
+            // Standing on the name tab, inside the playfield.
+            (true, _) => (size.unwrap_or(2. * auto) * 0.5)
+                .min((top - 28. - y - 16.) * 0.5)
+                .min(w * 0.25 - 6.),
+            (false, Some(size)) => (size * 0.5).min(top - y - 40.),
+            (false, None) => auto,
+        };
+        for (i, frame) in portraits.into_iter().enumerate() {
+            if let Some(frame) = frame {
+                let active = i == usize::from(line.right);
+                let (cx, cy) = if above {
+                    // Both stand on the same line; the tint marks the speaker.
+                    let cx = if i == 0 {
+                        left + half
+                    } else {
+                        left + width - half
+                    };
+                    (cx, top - 28. - half)
+                } else {
+                    let cx = if i == 0 { x + half } else { x + w - half };
+                    (cx, top - if active { 40. } else { 30. })
+                };
+                let tint = if active {
+                    u32::MAX
+                } else {
+                    rgba(139, 143, 181, 210)
+                };
+                self.out.push(SpriteInstance::image(
+                    [cx, cy],
+                    [half; 2],
+                    frame.index,
+                    tint,
+                ));
+            }
+        }
+
+        let border = rgba(155, 191, 255, 220);
+        let ink = rgba(248, 245, 255, 255);
+        let panel = rgba(9, 10, 30, 203);
+        if !line.speaker.is_empty() {
+            let name: String = line.speaker.chars().take(cols - 1).collect();
+            let tab = text::measure(&name, scale) + 24.;
+            let tx = if line.right {
+                left + width - tab - 10.
+            } else {
+                left + 10.
+            };
+            self.rect(tx, top - 28., tab, 28., panel);
+            self.rect(tx, top - 28., tab, 2., border);
+            self.text(&name, tx + 12., top - 25., scale, ink);
+        }
+        self.rect(left, top, width, height, panel);
+        for dx in [0., width - 2.] {
+            self.rect(left + dx, top, 2., height, border);
+        }
+        for dy in [0., height - 2.] {
+            self.rect(left, top + dy, width, 2., border);
+        }
+
+        let rows = dialogue_rows(&line.text, cols);
+        let end = scene.visible().len();
+        let first = rows.partition_point(|r| r.start <= end).saturating_sub(4);
+        for (i, row) in rows.iter().skip(first).take(4).enumerate() {
+            if row.start > end {
+                break;
+            }
+            self.text(
+                &line.text[row.start..row.end.min(end)],
+                left + pad,
+                top + pad + 26. * i as f32,
+                scale,
+                ink,
+            );
+        }
+        if hints {
+            let action = if scene.complete() {
+                "Z  next  >"
+            } else {
+                "Z  reveal"
+            };
+            self.text(action, left + pad, top + height - 24., 1.5, border);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.out.clear();
     }

@@ -100,7 +100,7 @@ pub enum Outcome {
 }
 
 /// Things that happened during the last tick, for presentation (sound,
-/// flashes, UI). Cleared at the start of every tick; never read by gameplay.
+/// flashes, UI) and same-tick rewards. Cleared at the start of every tick.
 /// The rules keep their own events alongside.
 #[derive(Clone, Debug, Default)]
 pub struct FrameEvents {
@@ -129,6 +129,7 @@ pub struct Stats {
     pub misses: u32,
     pub enemies_killed: u32,
     pub phases_captured: u32,
+    pub clean_captures: u32,
     pub phases_timed_out: u32,
 }
 
@@ -233,7 +234,11 @@ pub trait GameRules: Sized {
     /// One-shot actions: `pressed` holds the buttons that went down this
     /// tick (bombs, abilities, layer switches...).
     fn actions(&mut self, _world: &mut World, _pressed: InputFrame) {}
-    /// Fire a volley into [`World::shots`] (SHOOT is held, the shot
+    /// Whether to shoot this tick, subject to the normal cooldown.
+    fn wants_fire(&self, input: InputFrame) -> bool {
+        input.contains(InputFrame::SHOOT)
+    }
+    /// Fire a volley into [`World::shots`] (firing requested, the shot
     /// interval has passed and the run is not ending).
     fn fire(&mut self, world: &mut World, input: InputFrame);
     /// Before the stage, enemies and boss act (tick fields, meters...).
@@ -248,9 +253,15 @@ pub trait GameRules: Sized {
     /// [`Settings::graze_radius`] of the hitbox this tick, while the player
     /// is vulnerable. Use [`BulletWorld::marks`] to award each once.
     fn grazes(&mut self, _world: &mut World, _near: &[BulletId]) {}
+    /// Return true to absorb a collision before a life is lost.
+    fn prevent_miss(&mut self, _world: &mut World) -> bool {
+        false
+    }
     /// The player was hit. The engine has already respawned them, cleared
     /// projectiles and taken a life.
     fn on_miss(&mut self, _world: &mut World) {}
+    /// Award item, defeat and phase rewards after collisions, before extends.
+    fn rewards(&mut self, _world: &mut World) {}
     /// Add the rules' state to the run's state hash.
     fn hash_into(&self, _h: &mut StateHasher) {}
 }
@@ -414,7 +425,7 @@ impl<R: GameRules> Run<R> {
         w.player.update(input, &w.settings);
         rules.after_player_moved(w, input);
         rules.actions(w, pressed);
-        if input.contains(InputFrame::SHOOT) && w.player.shot_cooldown == 0 && w.ending.is_none() {
+        if rules.wants_fire(input) && w.player.shot_cooldown == 0 && w.ending.is_none() {
             w.player.shot_cooldown = w.settings.player.shot_interval;
             rules.fire(w, input);
         }
@@ -434,12 +445,13 @@ impl<R: GameRules> Run<R> {
         w.bullets.commit_spawns();
         w.shots.commit_spawns();
         w.bullets.update();
+        w.bullets.apply_transforms(w.player.position);
         w.shots.update();
         rules.after_motion(w);
         w.collect_pickups();
 
         w.query_near_player();
-        if w.player_hit(rules.dangerous_layers(w)) {
+        if w.player_hit(rules.dangerous_layers(w)) && !rules.prevent_miss(w) {
             w.player_missed();
             rules.on_miss(w);
         }
@@ -449,6 +461,12 @@ impl<R: GameRules> Run<R> {
             w.near_player = near;
         }
         w.resolve_shots();
+        if w.events.items_collected > 0
+            || w.events.enemies_killed > 0
+            || w.events.boss_phase_ended.is_some()
+        {
+            rules.rewards(w);
+        }
 
         w.bullets.cleanup(&w.bounds);
         w.shots.cleanup(&w.bounds);
@@ -687,6 +705,7 @@ impl World {
                     self.stats.phases_timed_out += 1;
                 }
                 if let Some(bonus) = awarded {
+                    self.stats.clean_captures += 1;
                     self.score.points += bonus;
                 }
                 self.events.boss_phase_ended = Some(awarded);
@@ -920,6 +939,7 @@ impl World {
         h.write_u32(self.stats.misses);
         h.write_u32(self.stats.enemies_killed);
         h.write_u32(self.stats.phases_captured);
+        h.write_u32(self.stats.clean_captures);
         h.write_u32(self.stats.phases_timed_out);
         h.write_u64(self.extends_awarded as u64);
         if let Some((o, t)) = self.ending {

@@ -22,6 +22,10 @@ save and press **R**. A successful reload restarts at stage one with the
 new script and art. On errors, the current game stays loaded. See the
 terminal for the full diagnostic.
 
+## Customize attack and bomb effects
+
+Add `effects { attack = "ribbon", bomb = "lotus" }` in **setup.lua**. Press **R**, then **X** in combat to try it. The [effects guide](../docs/lua/reference.md#effects) covers timing, colors, custom animation strips and optional bomb damage.
+
 ## Change the rules in setup.lua
 
 Try making the player faster or changing how often a graze grants a bomb.

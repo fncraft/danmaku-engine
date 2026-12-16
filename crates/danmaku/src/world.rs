@@ -37,6 +37,8 @@ pub struct BulletSpawn {
     pub sprite: SpriteId,
     /// Move to another layer once the projectile is this old.
     pub layer_change: Option<LayerChange>,
+    /// Split, re-aim or change speed once the projectile is this old.
+    pub transform: Option<Transform>,
 }
 
 /// A scheduled move to another layer (e.g. a projectile that changes colour
@@ -46,6 +48,36 @@ pub struct LayerChange {
     /// Age in ticks at which the change happens (at least 1).
     pub at_age: u32,
     pub to: Layer,
+}
+
+/// Where the pieces of a [`Transform`] point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransformAim {
+    /// The projectile's current heading, turned by this angle.
+    Heading(Angle),
+    /// Towards the target passed to
+    /// [`BulletWorld::apply_transforms`] (usually the player), turned by
+    /// this angle.
+    Target(Angle),
+}
+
+/// A delayed transformation: once the projectile is `at_age` ticks old it
+/// is replaced by `split` projectiles fanned over `spread`, centred on
+/// `aim`. The pieces keep its size and layer, fly straight and do not
+/// transform again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transform {
+    /// Age in ticks (at least 1).
+    pub at_age: u32,
+    /// Pieces to split into (1 = just change course).
+    pub split: u16,
+    /// Total width of the fan of pieces.
+    pub spread: Angle,
+    /// New speed per tick; `None` keeps the current speed.
+    pub speed: Option<Fixed>,
+    pub aim: TransformAim,
+    /// New appearance; `None` keeps the current one.
+    pub sprite: Option<SpriteId>,
 }
 
 impl BulletSpawn {
@@ -122,6 +154,11 @@ pub struct BulletWorld {
     /// Number of projectiles with a pending layer change, so `update` can
     /// skip the check when there are none.
     pending_changes: usize,
+    transform: Vec<Option<Transform>>,
+    /// Number of projectiles with a pending transform.
+    pending_transforms: usize,
+    /// Pieces produced by transforms, reused between ticks.
+    pieces: Vec<BulletSpawn>,
     /// Length of that ramp.
     ramp_total: Vec<u16>,
     /// False when no projectile is frozen or ramping, so `update` can skip
@@ -160,6 +197,9 @@ impl BulletWorld {
             change_at: Vec::with_capacity(capacity),
             next_layer: Vec::with_capacity(capacity),
             pending_changes: 0,
+            transform: Vec::with_capacity(capacity),
+            pending_transforms: 0,
+            pieces: Vec::new(),
             any_suspended: false,
             slots: Vec::with_capacity(capacity),
             free_slots: Vec::with_capacity(capacity),
@@ -244,6 +284,13 @@ impl BulletWorld {
         self.frozen.push(0);
         self.ramp_left.push(0);
         self.ramp_total.push(0);
+        if s.transform.is_some() {
+            self.pending_transforms += 1;
+        }
+        self.transform.push(s.transform.map(|t| Transform {
+            at_age: t.at_age.max(1),
+            ..t
+        }));
         match s.layer_change {
             Some(c) => {
                 self.change_at.push(c.at_age.max(1));
@@ -307,6 +354,9 @@ impl BulletWorld {
             self.pending_changes -= 1;
         }
         self.next_layer.swap_remove(index);
+        if self.transform.swap_remove(index).is_some() {
+            self.pending_transforms -= 1;
+        }
 
         if let Some(moved) = self.ids.get(index) {
             self.slots[moved.slot as usize].dense = index as u32;
@@ -362,6 +412,62 @@ impl BulletWorld {
                 self.pending_changes -= 1;
             }
         }
+    }
+
+    /// Replace projectiles whose [`Transform`] has come due with their
+    /// pieces, which are live at once. `target` is what
+    /// [`TransformAim::Target`] aims at. Call after [`update`](Self::update).
+    /// Pieces beyond the capacity are dropped and counted.
+    pub fn apply_transforms(&mut self, target: Vec2Fx) {
+        if self.pending_transforms == 0 {
+            return;
+        }
+        let mut pieces = std::mem::take(&mut self.pieces);
+        // Backwards, so the swap-remove only moves projectiles already seen.
+        for i in (0..self.ids.len()).rev() {
+            let Some(t) = self.transform[i] else { continue };
+            if self.age[i] < t.at_age {
+                continue;
+            }
+            let position = self.position[i];
+            let velocity = self.velocity[i];
+            let centre = match t.aim {
+                TransformAim::Heading(turn) => velocity.angle() + turn,
+                TransformAim::Target(turn) => (target - position).angle() + turn,
+            };
+            let speed = t.speed.unwrap_or_else(|| velocity.length());
+            let count = i64::from(t.split.max(1));
+            let step = if count > 1 {
+                t.spread.0 as i64 / (count - 1)
+            } else {
+                0
+            };
+            let half = if count > 1 { t.spread.0 as i64 / 2 } else { 0 };
+            for k in 0..count {
+                let angle = centre + Angle((k * step - half) as i32 as u32);
+                pieces.push(BulletSpawn {
+                    position,
+                    velocity: Vec2Fx::from_angle(angle, speed),
+                    acceleration: Vec2Fx::ZERO,
+                    angular_velocity: Angle::ZERO,
+                    lifetime: 0,
+                    radius: self.radius[i],
+                    layer: self.layer[i],
+                    sprite: t.sprite.unwrap_or(self.sprite[i]),
+                    layer_change: None,
+                    transform: None,
+                });
+            }
+            self.remove_at(i);
+        }
+        for piece in pieces.drain(..) {
+            if self.ids.len() + self.pending.len() >= self.capacity {
+                self.dropped_spawns += 1;
+            } else {
+                self.insert(piece);
+            }
+        }
+        self.pieces = pieces;
     }
 
     /// Ticks until each projectile changes layer (`None` if it won't), for
@@ -528,6 +634,19 @@ impl BulletWorld {
             h.write_u32(self.ramp_total[i] as u32);
             h.write_u32(self.change_at[i]);
             h.write_u8(self.next_layer[i].0);
+            if let Some(t) = self.transform[i] {
+                h.write_u32(t.at_age);
+                h.write_u32(u32::from(t.split));
+                h.write_u32(t.spread.0);
+                h.write_i32(t.speed.map_or(-1, Fixed::raw));
+                let (kind, turn) = match t.aim {
+                    TransformAim::Heading(a) => (0, a),
+                    TransformAim::Target(a) => (1, a),
+                };
+                h.write_u8(kind);
+                h.write_u32(turn.0);
+                h.write_u32(t.sprite.map_or(u32::MAX, |s| u32::from(s.0)));
+            }
         }
     }
 }
@@ -547,6 +666,7 @@ mod tests {
             layer: Layer(0),
             sprite: SpriteId(0),
             layer_change: None,
+            transform: None,
         }
     }
 
@@ -728,5 +848,41 @@ mod tests {
         }
         assert_eq!(w.slots.len(), 64);
         assert_eq!(w.ids.capacity(), 64);
+    }
+
+    #[test]
+    fn transforms_split_and_aim_once_due() {
+        let mut w = BulletWorld::with_capacity(8);
+        w.queue(BulletSpawn {
+            transform: Some(Transform {
+                at_age: 2,
+                split: 3,
+                spread: Angle::QUARTER,
+                speed: Some(Fixed::from_int(2)),
+                aim: TransformAim::Target(Angle::ZERO),
+                sprite: Some(SpriteId(4)),
+            }),
+            ..spawn_at(50, 50, 1)
+        });
+        w.commit_spawns();
+        w.update();
+        w.apply_transforms(Vec2Fx::from_ints(52, 90));
+        assert_eq!(w.len(), 1);
+        w.update();
+        w.apply_transforms(Vec2Fx::from_ints(52, 90));
+        assert_eq!(w.len(), 3);
+        assert_eq!(w.pending_transforms, 0);
+        assert!(w.sprites().iter().all(|&s| s == SpriteId(4)));
+        // The middle piece heads straight down at the target, at speed 2.
+        let down = w
+            .velocities()
+            .iter()
+            .filter(|v| v.x.abs() <= Fixed::from_raw(4));
+        let v = *down.clone().next().unwrap();
+        assert_eq!(down.count(), 1);
+        assert!(v.y > Fixed::from_raw(Fixed::from_int(2).raw() - 8));
+        w.update();
+        w.apply_transforms(Vec2Fx::ZERO);
+        assert_eq!(w.len(), 3, "pieces do not transform again");
     }
 }

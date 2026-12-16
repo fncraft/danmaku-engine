@@ -13,7 +13,7 @@
 //! choreography; the presentation layer owns names, portraits and effects.
 //! Every phase has a timeout, so no fight can last forever.
 
-use crate::pattern::{EmitContext, PatternId, PatternLibrary, PatternRunner};
+use crate::pattern::{Ease, EmitContext, PatternId, PatternLibrary, PatternRunner};
 use danmaku::BulletWorld;
 use engine_core::{Angle, DeterministicRng, DurationTicks, Fixed, StateHasher, Vec2Fx};
 use std::sync::Arc;
@@ -48,7 +48,11 @@ pub struct BossPhase {
     pub timeout: DurationTicks,
     pub pattern: PatternId,
     pub movement: Movement,
-    /// Awarded for depleting the phase without a miss.
+    /// Survive until the timer expires instead of dealing damage.
+    pub survival: bool,
+    /// Using a bomb during combat forfeits the bonus.
+    pub no_bomb: bool,
+    /// Awarded for completing the phase without a miss.
     pub capture_bonus: u64,
 }
 
@@ -77,7 +81,7 @@ pub enum BossState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BossEvent {
     PhaseStarted(usize),
-    /// Combat ended: `captured` is true if its health was depleted.
+    /// Combat ended. Survival phases succeed on timeout.
     PhaseEnded {
         phase: usize,
         captured: bool,
@@ -97,20 +101,22 @@ pub struct Boss {
     pub state_ticks: u32,
     /// Ticks of combat in the current phase.
     pub combat_ticks: u32,
-    /// The player missed during the current phase (no capture bonus).
+    /// The player lost bonus eligibility through a miss or a prohibited bomb.
     pub missed: bool,
     runner: Option<PatternRunner>,
     move_from: Vec2Fx,
     move_to: Vec2Fx,
     move_ticks: u32,
     move_length: u32,
+    move_ease: Ease,
+    /// The phase's pattern moved the boss, which overrides the phase's
+    /// own movement until the phase ends.
+    scripted: bool,
 }
 
-/// Ease-out interpolation from `a` to `b` at `t/len`.
-fn glide(a: Vec2Fx, b: Vec2Fx, t: u32, len: u32) -> Vec2Fx {
-    let t = Fixed::from_ratio(t.min(len) as i32, len.max(1) as i32);
-    let inv = Fixed::ONE - t;
-    a + (b - a).scale(Fixed::ONE - inv * inv)
+/// Interpolation from `a` to `b` at `t/len`.
+fn glide(a: Vec2Fx, b: Vec2Fx, t: u32, len: u32, ease: Ease) -> Vec2Fx {
+    a + (b - a).scale(ease.at(t, len))
 }
 
 impl Boss {
@@ -130,6 +136,8 @@ impl Boss {
             move_to: def.home,
             move_ticks: 0,
             move_length: ENTRANCE_TICKS,
+            move_ease: Ease::Out,
+            scripted: false,
             def,
         }
     }
@@ -140,7 +148,7 @@ impl Boss {
 
     /// Can be damaged right now.
     pub fn vulnerable(&self) -> bool {
-        self.state == BossState::Combat
+        self.state == BossState::Combat && !self.current_phase().survival
     }
 
     /// Ticks left before the current phase times out.
@@ -163,33 +171,36 @@ impl Boss {
     }
 
     fn glide_to(&mut self, to: Vec2Fx, ticks: u32) {
+        self.glide_eased(to, ticks, Ease::Out);
+    }
+
+    fn glide_eased(&mut self, to: Vec2Fx, ticks: u32, ease: Ease) {
         self.move_from = self.position;
         self.move_to = to;
         self.move_ticks = 0;
         self.move_length = ticks;
+        self.move_ease = ease;
+    }
+
+    fn glide(&self) -> Vec2Fx {
+        glide(
+            self.move_from,
+            self.move_to,
+            self.move_ticks,
+            self.move_length,
+            self.move_ease,
+        )
     }
 
     fn update_movement(&mut self, rng: &mut DeterministicRng) {
         self.move_ticks += 1;
-        if self.state != BossState::Combat {
-            self.position = glide(
-                self.move_from,
-                self.move_to,
-                self.move_ticks,
-                self.move_length,
-            );
+        if self.state != BossState::Combat || self.scripted {
+            self.position = self.glide();
             return;
         }
         let home = self.def.home;
         match self.current_phase().movement {
-            Movement::Still => {
-                self.position = glide(
-                    self.move_from,
-                    self.move_to,
-                    self.move_ticks,
-                    self.move_length,
-                );
-            }
+            Movement::Still => self.position = self.glide(),
             Movement::Sway { amplitude, period } => {
                 let phase = Angle::from_turns(self.combat_ticks as i64, period.max(1) as i64);
                 let x = home.x + Fixed::from_int(amplitude) * phase.sin();
@@ -201,12 +212,7 @@ impl Boss {
                     let dy = Fixed::from_int(rng.below(81) as i32 - 40);
                     self.glide_to(home + Vec2Fx::new(dx, dy), 70);
                 }
-                self.position = glide(
-                    self.move_from,
-                    self.move_to,
-                    self.move_ticks,
-                    self.move_length,
-                );
+                self.position = self.glide();
             }
         }
     }
@@ -243,8 +249,9 @@ impl Boss {
             }
             BossState::Combat => {
                 if self.health == 0 || self.combat_ticks >= self.current_phase().timeout.0 {
-                    let captured = self.health == 0;
+                    let captured = self.health == 0 || self.current_phase().survival;
                     self.runner = None;
+                    self.scripted = false;
                     self.set_state(BossState::Transition);
                     self.glide_to(self.def.home, TRANSITION_TICKS);
                     return Some(BossEvent::PhaseEnded {
@@ -253,16 +260,19 @@ impl Boss {
                     });
                 }
                 if let Some(runner) = &mut self.runner {
-                    runner.tick(
-                        library,
-                        &mut EmitContext {
-                            playfield,
-                            origin: self.position,
-                            player,
-                            rng: pattern_rng,
-                            bullets,
-                        },
-                    );
+                    let mut cx = EmitContext {
+                        playfield,
+                        origin: self.position,
+                        player,
+                        rng: pattern_rng,
+                        bullets,
+                        movement: None,
+                    };
+                    runner.tick(library, &mut cx);
+                    if let Some(order) = cx.movement {
+                        self.scripted = true;
+                        self.glide_eased(order.to, order.ticks, order.ease);
+                    }
                 }
                 self.combat_ticks += 1;
                 None
@@ -305,6 +315,12 @@ impl Boss {
         h.write_u8(self.missed as u8);
         h.write_u32(self.move_ticks);
         h.write_u32(self.move_length);
+        // Only scripted glides use other easings; leaving the default out
+        // keeps the hashes of runs that never use move() unchanged.
+        if self.scripted {
+            h.write_u8(1);
+            h.write_u8(self.move_ease as u8);
+        }
         if let Some(r) = &self.runner {
             r.hash_into(h);
         }
@@ -324,6 +340,8 @@ mod tests {
             timeout: DurationTicks(100),
             pattern: idle,
             movement: Movement::Still,
+            survival: false,
+            no_bomb: false,
             capture_bonus: 0,
         };
         Arc::new(BossDef {
@@ -412,5 +430,48 @@ mod tests {
                 .count()
                 >= 5
         );
+    }
+
+    #[test]
+    fn patterns_steer_the_boss_until_the_phase_ends() {
+        let mut lib = PatternLibrary::new();
+        let dance = lib.add("dance", |p| {
+            p.move_to(Some(120), None, 100, Ease::Smooth);
+            p.wait_ticks(400);
+        });
+        let mut def = (*def(false)).clone();
+        for phase in &mut def.phases {
+            phase.pattern = dance;
+            phase.timeout = DurationTicks(300);
+            phase.movement = Movement::Sway {
+                amplitude: 100,
+                period: 240,
+            };
+        }
+        let mut boss = Boss::new(Arc::new(def));
+        let mut r1 = DeterministicRng::new(0, 1);
+        let mut r2 = DeterministicRng::new(0, 2);
+        let mut bullets = BulletWorld::with_capacity(8);
+        let size = Vec2Fx::from_ints(720, 960);
+        let mut step = |boss: &mut Boss, n: u32| {
+            for _ in 0..n {
+                boss.tick(&lib, &mut r1, &mut r2, &mut bullets, Vec2Fx::ZERO, size);
+            }
+        };
+        // The first combat tick issues the move.
+        step(&mut boss, ENTRANCE_TICKS + TELEGRAPH_TICKS + 1);
+        assert_eq!(boss.state, BossState::Combat);
+        step(&mut boss, 50);
+        // Halfway through a smooth glide from 360 to 120.
+        assert_eq!(boss.position.x, Fixed::from_int(240));
+        step(&mut boss, 60);
+        assert_eq!(boss.position, Vec2Fx::from_ints(120, 200));
+        // Sway would have moved it by now; the script holds it still.
+        step(&mut boss, 100);
+        assert_eq!(boss.position, Vec2Fx::from_ints(120, 200));
+        // After the phase, the boss returns home.
+        boss.damage(10);
+        step(&mut boss, 1 + TRANSITION_TICKS);
+        assert_eq!(boss.position, boss.def.home);
     }
 }

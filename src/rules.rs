@@ -11,7 +11,7 @@ use danmaku_app::danmaku_game::stage::{BossFn, StageDef, StageEvent, StageFn, Wa
 use danmaku_app::danmaku_game::{
     Difficulty, EnemySpec, EnemyType, GameRules, InputFrame, Run, RunConfig, Settings, World,
 };
-use danmaku_app::script::{Event, Gameplay};
+use danmaku_app::script::{AbilityState, Event, Gameplay};
 
 /// One run of Starfall.
 pub type Game = Run<Starfall>;
@@ -57,15 +57,24 @@ pub struct Starfall {
     pub grazes: u32,
     /// A bomb went off this tick (for presentation).
     pub bombed: bool,
+    /// Charges and timers of the campaign's abilities.
+    pub abilities: Vec<AbilityState>,
+    /// An ability started this tick (for presentation).
+    pub ability_started: Option<usize>,
 }
 
 impl Starfall {
     pub fn configure(&mut self, gameplay: Gameplay) {
         self.gameplay = gameplay;
         self.bombs = self.bombs_per_life();
+        self.abilities = self.gameplay.ability_states();
     }
 
+    /// No bombs when an ability has taken their key.
     fn bombs_per_life(&self) -> u32 {
+        if !self.gameplay.bomb_enabled() {
+            return 0;
+        }
         self.gameplay
             .player
             .bombs
@@ -162,20 +171,52 @@ impl GameRules for Starfall {
             bombs: BOMBS_PER_LIFE,
             grazes: 0,
             bombed: false,
+            abilities: Vec::new(),
+            ability_started: None,
         }
     }
 
     fn begin_tick(&mut self) {
         self.bombed = false;
+        self.ability_started = None;
+    }
+
+    fn after_player_moved(&mut self, _world: &mut World, _input: InputFrame) {
+        Gameplay::tick_abilities(&mut self.abilities);
     }
 
     /// The bomb clears the screen, turning every projectile into an item,
-    /// and protects the player for a moment.
+    /// and protects the player for a moment. Abilities have keys of their own.
     fn actions(&mut self, world: &mut World, pressed: InputFrame) {
-        if pressed.contains(BOMB) && self.bombs > 0 && world.ending().is_none() {
+        if world.ending().is_none() {
+            let started = self
+                .gameplay
+                .use_abilities(&mut self.abilities, pressed, world);
+            self.ability_started = started.or(self.ability_started);
+        }
+        if pressed.contains(BOMB)
+            && self.gameplay.bomb_enabled()
+            && self.bombs > 0
+            && world.ending().is_none()
+        {
+            if let Some(boss) = &mut world.boss
+                && boss.state == danmaku_app::danmaku_game::boss::BossState::Combat
+                && boss.current_phase().no_bomb
+            {
+                boss.missed = true;
+            }
             self.bombs -= 1;
             self.bombed = true;
             self.bombs_used += 1;
+            if let Some(damage) = self.gameplay.player.bomb_damage.filter(|&d| d > 0) {
+                for e in world.enemies.enemies.iter_mut().filter(|e| e.active()) {
+                    e.health = e.health.saturating_sub(damage.into());
+                    e.hit_flash = 0;
+                }
+                if let Some(boss) = &mut world.boss {
+                    boss.damage(damage.into());
+                }
+            }
             if self.gameplay.player.bomb_clear.unwrap_or(true) {
                 world.cancel_bullets_into_items();
             }
@@ -191,8 +232,16 @@ impl GameRules for Starfall {
         }
     }
 
-    /// Three straight shots, narrower while focused.
+    fn wants_fire(&self, input: InputFrame) -> bool {
+        self.gameplay.player.auto_fire == Some(true) || input.contains(InputFrame::SHOOT)
+    }
+
+    /// Three straight shots, narrower while focused. Abilities can shorten
+    /// the wait before the next volley.
     fn fire(&mut self, world: &mut World, input: InputFrame) {
+        world.player.shot_cooldown = self
+            .gameplay
+            .shot_interval(&self.abilities, world.player.shot_cooldown);
         if self.gameplay.fire(world, input, sprites::SHOT) {
             return;
         }
@@ -226,8 +275,46 @@ impl GameRules for Starfall {
                     .graze_points
                     .map(u64::from)
                     .unwrap_or(GRAZE_POINTS);
+                self.gameplay.graze_abilities(&mut self.abilities);
                 self.gameplay
                     .react(Event::Graze, self.grazes, world, &mut self.bombs);
+            }
+        }
+    }
+
+    fn prevent_miss(&mut self, world: &mut World) -> bool {
+        if self.gameplay.player.auto_bomb != Some(true)
+            || !self.gameplay.bomb_enabled()
+            || self.bombs == 0
+            || self.bombed
+        {
+            return false;
+        }
+        self.actions(world, BOMB);
+        self.bombed
+    }
+
+    fn rewards(&mut self, world: &mut World) {
+        if world.ending().is_some() {
+            return;
+        }
+        // A single collection can cross several reward thresholds.
+        for (event, total, gained) in [
+            (Event::Item, world.score.items, world.events.items_collected),
+            (
+                Event::Kill,
+                world.stats.enemies_killed,
+                world.events.enemies_killed,
+            ),
+            (
+                Event::Capture,
+                world.stats.clean_captures,
+                u32::from(matches!(world.events.boss_phase_ended, Some(Some(_)))),
+            ),
+        ] {
+            for previous in total - gained..total {
+                self.gameplay
+                    .react(event, previous + 1, world, &mut self.bombs);
             }
         }
     }
@@ -244,6 +331,11 @@ impl GameRules for Starfall {
         h.write_u32(self.bombs);
         h.write_u32(self.grazes);
         h.write_u32(self.bombs_used);
+        for a in &self.abilities {
+            h.write_u8(a.charges);
+            h.write_u32(a.active);
+            h.write_u32(a.grazes);
+        }
     }
 }
 
@@ -314,6 +406,8 @@ fn nova(lib: &PatternLibrary, _: Difficulty) -> BossDef {
         timeout: DurationTicks::seconds(seconds),
         pattern: lib.id(pattern).expect("pattern exists"),
         movement,
+        survival: false,
+        no_bomb: false,
         capture_bonus: 50_000,
     };
     BossDef {
@@ -380,6 +474,46 @@ mod tests {
     }
 
     #[test]
+    fn assists_fire_and_spend_one_bomb_before_a_miss() {
+        let mut game = Game::new(&RunConfig::default());
+        game.rules.gameplay.player.auto_bomb = Some(true);
+        game.rules.gameplay.player.auto_fire = Some(true);
+        game.rules.bombs = 1;
+        let lives = game.lives;
+        let collide = |game: &mut Game| {
+            game.player.invulnerable = 0;
+            let position = game.player.position;
+            let template = BulletTemplate::new(Fixed::from_int(6), Layer(1), sprites::ORB);
+            game.bullets
+                .queue(template.spawn(position, Angle::UP, Fixed::ZERO));
+            game.tick(InputFrame::NONE);
+        };
+        collide(&mut game);
+        assert!(!game.shots.is_empty());
+        assert_eq!(
+            (game.lives, game.rules.bombs, game.stats.misses),
+            (lives, 0, 0)
+        );
+        assert!(game.rules.bombed && game.player.invulnerable > 0);
+        collide(&mut game);
+        assert_eq!((game.lives, game.stats.misses), (lives - 1, 1));
+    }
+
+    #[test]
+    fn bomb_damage_is_opt_in_and_defeats_reward_normally() {
+        let mut game = Game::new(&RunConfig::default());
+        game.enemies.spawn(EnemySpec::new(&DRONE, 300, 180));
+        game.tick(BOMB);
+        assert_eq!(game.enemies.enemies[0].health, DRONE.health);
+        game.tick(InputFrame::NONE);
+        game.rules.gameplay.player.bomb_damage = Some(30);
+        game.tick(BOMB);
+        assert_eq!(game.events.defeats.len(), 1);
+        assert_eq!(game.stats.enemies_killed, 1);
+        assert_eq!(game.score.points, DRONE.score);
+    }
+
+    #[test]
     fn bombs_clear_the_screen() {
         let mut game = Game::new(&RunConfig::default());
         while game.bullets.is_empty() {
@@ -388,5 +522,62 @@ mod tests {
         game.tick(BOMB);
         assert!(game.bullets.is_empty());
         assert_eq!(game.rules.bombs, BOMBS_PER_LIFE - 1);
+    }
+
+    #[test]
+    fn lua_abilities_take_the_bomb_key_and_bullets_split_later() {
+        use danmaku_app::script::{Campaign, export_lua};
+        let data = export_lua(
+            "t.lua",
+            r#"
+            ability { name = "Crown Shift", key = "x", duration = 1, invincible = true,
+                fire_rate = 2, charges = 2, effect = "halo" }
+            pattern("split", function()
+                ring { count = 4, speed = 60, after = { time = 0.5, split = 3, aimed = true } }
+                wait(10)
+            end)
+            stage("s", function()
+                boss { name = "B", pattern = "split", health = 99999, seconds = 60 }
+            end)
+        "#,
+        )
+        .unwrap();
+        let campaign =
+            Campaign::with_libraries(&data, Starfall::library, &[&DRONE, &WARDEN], Layer(1))
+                .unwrap();
+        let mut game: Game = campaign.start(&RunConfig::default());
+        game.rules
+            .configure(campaign.gameplay_for(Difficulty::Normal).clone());
+        assert_eq!(game.rules.bombs, 0, "the ability has the bomb key");
+
+        let mut ticks = 0;
+        while game.bullets.is_empty() {
+            game.tick(InputFrame::NONE);
+            ticks += 1;
+            assert!(ticks < 120 * 20, "the boss never fired");
+        }
+        assert_eq!(game.bullets.len(), 4);
+        for _ in 0..60 {
+            game.tick(InputFrame::NONE);
+        }
+        assert_eq!(game.bullets.len(), 12, "each bullet split in three");
+
+        let interval = game.settings.player.shot_interval;
+        game.tick(BOMB | InputFrame::SHOOT);
+        assert_eq!(game.rules.ability_started, Some(0));
+        assert!(!game.rules.bombed);
+        assert_eq!(game.bullets.len(), 12, "bullets stay on screen");
+        assert_eq!(game.rules.abilities[0].charges, 1);
+        assert!(game.player.invulnerable >= 119);
+        assert_eq!(game.player.shot_cooldown, (interval / 2).max(1));
+        // Holding the key does not use another charge.
+        game.tick(BOMB);
+        assert_eq!(game.rules.abilities[0].charges, 1);
+        for _ in 0..120 {
+            game.tick(InputFrame::NONE);
+        }
+        assert_eq!(game.rules.abilities[0].active, 0);
+        game.tick(InputFrame::SHOOT);
+        assert_eq!(game.player.shot_cooldown, interval, "back to normal");
     }
 }

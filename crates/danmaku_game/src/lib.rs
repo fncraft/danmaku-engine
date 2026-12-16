@@ -50,6 +50,8 @@
 //!             timeout: DurationTicks::seconds(20),
 //!             pattern: lib.id("ring").unwrap(),
 //!             movement: Movement::Still,
+//!             survival: false,
+//!             no_bomb: false,
 //!             capture_bonus: 10_000,
 //!         }],
 //!         repeat: false,

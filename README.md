@@ -36,6 +36,8 @@ cargo build
 ./target/debug/danmaku
 ```
 
+For four stages with one editable Lua file, animated sprites and music, choose **Moon Garden** or run `./target/debug/danmaku new garden --simple`. Replace [art and music by filename](docs/lua/reference.md#assets). Open [the example](examples/moon-garden/main.lua) and arrange [level steps](docs/lua/reference.md#level) to create formations, dialogue and bosses.
+
 Each choice runs one of these commands, which you can also type yourself:
 
 ```sh
@@ -49,12 +51,13 @@ Each choice runs one of these commands, which you can also type yourself:
 `danmaku demo` plays the built-in Starfall demo. Builds go to `target/games/`. To try the included campaign, run
 `cargo run -- run games/thirteenth-bell`.
 
-Edit **mygame/setup.lua** for player movement, weapons, bomb and graze
+In the default Night Shift starter, edit **mygame/setup.lua** for player movement, weapons, bomb and graze
 rewards, enemies and attack patterns. Edit **mygame/main.lua** for
 dialogue, portraits, waves, bosses and stages. Save and press **R** to
 reload. The runner includes Lua 5.4.
 
 - [Build your first Lua stage](docs/lua/README.md) with a complete playable example.
+- [Customize shot trails, bomb animations and hit effects](docs/lua/reference.md#effects).
 - [Look up Lua functions and defaults](docs/lua/reference.md) for gameplay, attacks, dialogue and music.
 - [Export a native or WASM game](docs/lua/README.md#share-your-game) with embedded assets.
 - [Browse the starter project](scripts/README.md) and its Lua modules.

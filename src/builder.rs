@@ -19,8 +19,8 @@ pub fn command() -> Option<Result<()>> {
     match args.next()?.as_str() {
         "--help" | "-h" | "help" => {
             println!(
-                "danmaku new <folder>
-danmaku run <folder|main.lua> [--play]
+                "danmaku new <folder> [--simple]
+danmaku run <folder|main.lua> [--play] [--stage N] [--difficulty easy|normal|hard|lunatic]
 danmaku check <folder|main.lua>
 danmaku build <folder|main.lua> [--wasm]
 danmaku demo

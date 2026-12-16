@@ -40,6 +40,44 @@ pub enum Formation {
         per_side: u32,
         half_size: Fixed,
     },
+    /// Not projectiles: ask the emitter to glide to `(x, y)` (a missing
+    /// coordinate stays where it is) over `ticks`. Bosses obey.
+    Move {
+        x: Option<Fixed>,
+        y: Option<Fixed>,
+        ticks: u32,
+        ease: Ease,
+    },
+}
+
+/// How a glide speeds up and slows down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ease {
+    /// Constant speed.
+    Linear,
+    /// Start slowly, end fast.
+    In,
+    /// Start fast, end slowly.
+    Out,
+    /// Start and end slowly.
+    #[default]
+    Smooth,
+}
+
+impl Ease {
+    /// Progress in `[0, 1]` after `t` of `len` ticks.
+    pub fn at(self, t: u32, len: u32) -> Fixed {
+        let t = Fixed::from_ratio(t.min(len) as i32, len.max(1) as i32);
+        match self {
+            Ease::Linear => t,
+            Ease::In => t * t,
+            Ease::Out => {
+                let inv = Fixed::ONE - t;
+                Fixed::ONE - inv * inv
+            }
+            Ease::Smooth => t * t * (Fixed::from_int(3) - t - t),
+        }
+    }
 }
 
 impl Formation {
@@ -51,6 +89,7 @@ impl Formation {
             | Formation::Line { count, .. }
             | Formation::Circle { count, .. } => count as u64,
             Formation::Square { per_side, .. } => 4 * per_side as u64,
+            Formation::Move { .. } => 0,
         }
     }
 }
@@ -167,15 +206,18 @@ impl PatternBuilder {
     }
 
     fn emit(&mut self, formation: Formation, shot: Shot) {
-        if formation.count() == 0 {
+        if formation.count() == 0 && !matches!(formation, Formation::Move { .. }) {
             self.fail(PatternError::EmptyFormation {
                 at_tick: self.time.floor_ticks(),
             });
         }
-        if shot.sprite.0 >= self.sprite_count {
-            self.fail(PatternError::UnknownSprite {
-                sprite: shot.sprite.0,
-            });
+        for sprite in [Some(shot.sprite), shot.then.and_then(|t| t.sprite)]
+            .into_iter()
+            .flatten()
+        {
+            if sprite.0 >= self.sprite_count {
+                self.fail(PatternError::UnknownSprite { sprite: sprite.0 });
+            }
         }
         self.actions.push((self.time, Action { formation, shot }));
     }
@@ -219,6 +261,20 @@ impl PatternBuilder {
             },
             shot,
         );
+    }
+
+    /// Ask the emitter to glide to `(x, y)` in playfield units over
+    /// `ticks`; `None` keeps that coordinate. The glide does not hold up
+    /// the pattern: wait afterwards to fire on arrival. Bosses obey.
+    pub fn move_to(&mut self, x: Option<i32>, y: Option<i32>, ticks: u32, ease: Ease) {
+        let formation = Formation::Move {
+            x: x.map(Fixed::from_int),
+            y: y.map(Fixed::from_int),
+            ticks: ticks.max(1),
+            ease,
+        };
+        let shot = Shot::new(danmaku::Layer(0));
+        self.actions.push((self.time, Action { formation, shot }));
     }
 
     // ---- time ----
@@ -318,8 +374,12 @@ impl Pattern {
     }
 
     /// The tick (within the first loop) of every emission, in order.
+    /// Movement steps are not emissions.
     pub fn emission_ticks(&self) -> impl Iterator<Item = u64> + '_ {
-        self.actions.iter().map(|(t, _)| t / self.den)
+        self.actions
+            .iter()
+            .filter(|(_, a)| !matches!(a.formation, Formation::Move { .. }))
+            .map(|(t, _)| t / self.den)
     }
 
     /// Projectiles emitted per loop.

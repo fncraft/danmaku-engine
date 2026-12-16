@@ -23,4 +23,6 @@ mod world;
 pub use emit::BulletTemplate;
 pub use id::BulletId;
 pub use layer::{Layer, LayerMask};
-pub use world::{Bounds, BulletSpawn, BulletWorld, LayerChange, Motion, SpriteId};
+pub use world::{
+    Bounds, BulletSpawn, BulletWorld, LayerChange, Motion, SpriteId, Transform, TransformAim,
+};

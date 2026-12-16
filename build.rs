@@ -20,14 +20,18 @@ fn main() {
         .unwrap_or_else(|e| panic!("{}: {e}", script.display()));
     println!("cargo:rerun-if-env-changed=DANMAKU_ASSETS");
     let assets = env::var_os("DANMAKU_ASSETS").map(PathBuf::from);
-    let root = assets.as_deref().unwrap_or_else(|| file.parent().unwrap());
+    let root = assets
+        .as_deref()
+        .unwrap_or_else(|| file.parent().unwrap())
+        .canonicalize()
+        .expect("invalid asset directory");
     let rows: Vec<Value> = serde_json::from_slice(&fs::read(&file).unwrap())
         .expect("DANMAKU_GAME must point to exported JSON");
     let mut keys = BTreeSet::new();
     for row in &rows {
         let field = match row["op"].as_str() {
             Some("game") => "theme",
-            Some("say") => "portrait",
+            Some("say" | "cast") => "portrait",
             Some("music" | "sprite" | "background") => "file",
             _ => continue,
         };
@@ -51,13 +55,45 @@ fn main() {
             .canonicalize()
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(
-            path.starts_with(root) && path.is_file(),
+            path.starts_with(&root) && path.is_file(),
             "invalid asset: {name}"
         );
         track(&path);
         code.push_str(&format!("{name:?} => Some(include_bytes!({path:?})),\n"));
     }
     code.push_str("_ => None, } }");
+    // Bundle the editable starter in the native authoring tool.
+    let starter = Path::new("examples/moon-garden");
+    fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+        println!("cargo:rerun-if-changed={}", dir.display());
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let path = entry.path();
+            if kind.is_dir() {
+                collect(&path, files);
+            } else if kind.is_file()
+                && matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("lua" | "png" | "ogg")
+                )
+            {
+                files.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(starter, &mut files);
+    files.sort();
+    code.push_str(
+        "#[cfg(not(target_arch = \"wasm32\"))] pub static STARTER: &[(&str, &[u8])] = &[\n",
+    );
+    for path in files {
+        let key = path.strip_prefix(starter).unwrap();
+        let file = path.canonicalize().unwrap();
+        code.push_str(&format!("({key:?}, include_bytes!({file:?})),\n"));
+    }
+    code.push_str("];\n");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("embedded.rs"), code).unwrap();
 }

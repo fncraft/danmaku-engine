@@ -30,6 +30,13 @@ impl Difficulty {
         }
     }
 
+    /// Stable level names for scripts and command-line options.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|level| level.pick("easy", "normal", "hard", "lunatic") == name)
+    }
+
     /// Localisation key of the difficulty's name.
     pub fn name_key(self) -> &'static str {
         self.pick(

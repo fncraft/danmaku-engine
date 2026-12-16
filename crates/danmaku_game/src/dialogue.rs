@@ -88,6 +88,25 @@ impl Dialogue {
         &self.lines[self.index]
     }
 
+    /// Keep the most recent speaker on the opposite side in view. At the
+    /// start of an exchange, use the next reply. Narration separates exchanges.
+    pub fn listener(&self) -> Option<&Line<String>> {
+        let active = self.line();
+        if active.speaker.is_empty() {
+            return None;
+        }
+        let previous = self.lines[..self.index]
+            .iter()
+            .rev()
+            .take_while(|l| !l.speaker.is_empty());
+        let next = self.lines[self.index + 1..]
+            .iter()
+            .take_while(|l| !l.speaker.is_empty());
+        previous
+            .chain(next)
+            .find(|l| l.right != active.right && l.speaker != active.speaker)
+    }
+
     pub fn visible(&self) -> &str {
         &self.line().text[..self.end]
     }

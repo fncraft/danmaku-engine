@@ -2,10 +2,12 @@
 //! See scripts for a complete campaign.
 mod errors;
 mod gameplay;
-use crate::pattern_file::{Volley, add_steps};
+mod level;
+mod ui;
+use crate::pattern_file::{Glide, Step, Volley, add_pattern};
 use anyhow::{Context, Result, bail, ensure};
 use danmaku_game::{
-    EnemySpec, EnemyType, GameRules, Run, RunConfig,
+    Difficulty, EnemySpec, EnemyType, GameRules, Run, RunConfig,
     boss::{BossDef, BossPhase, Movement},
     danmaku::Layer,
     dialogue::{Dialogue, Line},
@@ -13,13 +15,16 @@ use danmaku_game::{
     stage::{StageDef, StageEvent},
 };
 use engine_core::{DurationTicks, Fixed, Vec2Fx};
-pub use gameplay::{Event, Gameplay, PlayerOptions};
+pub use gameplay::{
+    Ability, AbilityEffect, AbilityKey, AbilityState, Event, Gameplay, PlayerOptions,
+};
 use gameplay::{Reaction, Weapon};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+pub use ui::{AttackEffect, BombEffect, Effects, PortraitLayout, UiOptions};
 
 /// Execute only while authoring. Export this JSON alongside the referenced
 /// assets for targets that do not link Lua. No file or device access here.
@@ -120,10 +125,18 @@ fn compile_lua(name: &str, source: &str, root: Option<std::path::PathBuf>) -> Re
         let size = folder.as_deref().and_then(|root| png_size(root, &file));
         Ok((size.map(|s| s.0), size.map(|s| s.1)))
     })?;
+    let folder = root.clone();
+    let asset_exists = lua.create_function(move |_, file: String| {
+        Ok(folder.as_ref().is_some_and(|root| {
+            root.join(file)
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(root) && path.is_file())
+        }))
+    })?;
     let (env, rows, finish): (Table, Table, Function) = lua
         .load(include_str!("api.lua"))
         .set_name("=danmaku")
-        .call((where_.clone(), log, image_size))?;
+        .call((where_.clone(), log, image_size, asset_exists))?;
     let globals: Vec<String> = env
         .pairs::<String, mlua::Value>()
         .filter_map(|pair| pair.ok().map(|(k, _)| k))
@@ -218,7 +231,7 @@ fn compile_lua(name: &str, source: &str, root: Option<std::path::PathBuf>) -> Re
     Ok(serde_json::to_string_pretty(&data)?)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Command {
     Background {
@@ -239,7 +252,8 @@ enum Command {
         y: u16,
         w: u16,
         h: u16,
-        pixels: Option<u8>,
+        pixels: Option<u16>,
+        filter: Option<crate::atlas::Filter>,
     },
     /// A side-panel portrait for a name that may never speak.
     Cast {
@@ -252,8 +266,12 @@ enum Command {
         title: String,
         subtitle: Option<String>,
     },
+    Difficulty(level::Level),
+    Effects(Effects),
+    Ui(UiOptions),
     Player(PlayerOptions),
     Weapon(Weapon),
+    Ability(Ability),
     Reaction(Reaction),
     Enemy {
         name: String,
@@ -267,6 +285,7 @@ enum Command {
         name: String,
     },
     Shot(Volley),
+    Move(Glide),
     Stage {
         title: String,
         subtitle: Option<String>,
@@ -313,6 +332,9 @@ enum Command {
         bonus: Option<u32>,
         sway: Option<u16>,
         period: Option<u16>,
+        wander: Option<u16>,
+        survival: Option<bool>,
+        no_bomb: Option<bool>,
     },
     End,
 }
@@ -338,16 +360,24 @@ impl Cursor {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Side {
     Left,
     Right,
 }
 
+struct Variant {
+    library: PatternLibrary,
+    stages: Vec<Arc<StageDef>>,
+    gameplay: Gameplay,
+}
+
 /// Fully resolved campaign. The host supplies enemy templates and loads the
 /// listed assets into its own atlas and soundtrack before swapping games.
 pub struct Campaign {
+    pub default_difficulty: Difficulty,
+    variants: BTreeMap<Difficulty, Variant>,
     /// Stage zero is the title screen. Sheet columns are one-based.
     pub backgrounds: BTreeMap<u16, (String, u8, u8)>,
     pub clips: BTreeMap<String, (u16, u8)>,
@@ -357,6 +387,8 @@ pub struct Campaign {
     pub sheets: BTreeMap<String, Vec<crate::atlas::SpriteRegion>>,
     pub title: Option<String>,
     pub subtitle: Option<String>,
+    pub effects: Effects,
+    pub ui: UiOptions,
     pub gameplay: Gameplay,
     pub library: PatternLibrary,
     pub stages: Vec<Arc<StageDef>>,
@@ -369,6 +401,16 @@ impl Campaign {
     pub fn from_json(
         data: &str,
         library: PatternLibrary,
+        enemies: &[&'static EnemyType],
+        layer: Layer,
+    ) -> Result<Self> {
+        Self::with_libraries(data, |_| library.clone(), enemies, layer)
+    }
+
+    /// Supply the built-in attacks for each selectable level.
+    pub fn with_libraries(
+        data: &str,
+        library: impl Fn(Difficulty) -> PatternLibrary,
         enemies: &[&'static EnemyType],
         layer: Layer,
     ) -> Result<Self> {
@@ -395,15 +437,72 @@ impl Campaign {
                 Ok((at, command))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut commands = Cursor {
-            items: parsed.into_iter().peekable(),
-            at: None,
-        };
-        let built = Self::build(&mut commands, library, enemies, layer);
-        match (built, commands.at) {
-            (Err(e), Some(at)) => Err(e.context(at)),
-            (result, _) => result,
+        let mut levels = BTreeMap::new();
+        let mut default = None;
+        for (at, command) in &parsed {
+            if let Command::Difficulty(options) = command {
+                let place = at.as_deref().unwrap_or("difficulty()");
+                let key = options.validate().context(place.to_owned())?;
+                ensure!(
+                    levels.insert(key, options).is_none(),
+                    "{place}: duplicate difficulty"
+                );
+                if options.default {
+                    ensure!(
+                        default.replace(key).is_none(),
+                        "{place}: choose only one default difficulty"
+                    );
+                }
+            }
         }
+        let compile = |key, patterns| {
+            let mut commands = Cursor {
+                items: parsed.clone().into_iter().peekable(),
+                at: None,
+            };
+            let baseline = level::Level::default();
+            let options = levels.get(&key).copied().unwrap_or(&baseline);
+            let built = Self::build(&mut commands, patterns, enemies, layer, options);
+            match (built, commands.at) {
+                (Err(e), Some(at)) => Err(e.context(at)),
+                (result, _) => result,
+            }
+        };
+        let normal = library(Difficulty::Normal);
+        let builtin_count = normal.iter().count();
+        let mut campaign = compile(Difficulty::Normal, normal)?;
+        campaign.default_difficulty = default.unwrap_or_default();
+        for key in Difficulty::ALL {
+            if key == Difficulty::Normal {
+                continue;
+            }
+            let mut patterns = library(key);
+            // Most scripts use the same timeline and authored volleys at every level.
+            if !levels.contains_key(&Difficulty::Normal)
+                && !levels.contains_key(&key)
+                && patterns.share_campaign_patterns(&campaign.library, builtin_count)
+            {
+                campaign.variants.insert(
+                    key,
+                    Variant {
+                        library: patterns,
+                        stages: campaign.stages.clone(),
+                        gameplay: campaign.gameplay.clone(),
+                    },
+                );
+                continue;
+            }
+            let variant = compile(key, patterns).with_context(|| format!("{key:?} difficulty"))?;
+            campaign.variants.insert(
+                key,
+                Variant {
+                    library: variant.library,
+                    stages: variant.stages,
+                    gameplay: variant.gameplay,
+                },
+            );
+        }
+        Ok(campaign)
     }
 
     fn build(
@@ -411,9 +510,12 @@ impl Campaign {
         library: PatternLibrary,
         enemies: &[&'static EnemyType],
         layer: Layer,
+        level: &level::Level,
     ) -> Result<Self> {
         use Command::*;
         let mut out = Self {
+            default_difficulty: Default::default(),
+            variants: BTreeMap::new(),
             backgrounds: BTreeMap::new(),
             clips: BTreeMap::new(),
             hero: None,
@@ -422,6 +524,8 @@ impl Campaign {
             sheets: BTreeMap::new(),
             title: None,
             subtitle: None,
+            effects: Default::default(),
+            ui: UiOptions::default(),
             gameplay: Gameplay::default(),
             library,
             stages: vec![],
@@ -431,6 +535,8 @@ impl Campaign {
         let mut names = BTreeSet::new();
         let mut shots = 0;
         let mut templates = BTreeMap::new();
+        let mut effects_set = false;
+        let mut ui_set = false;
         let mut player_set = false;
         let mut next_id = enemies
             .iter()
@@ -474,14 +580,16 @@ impl Campaign {
                     w,
                     h,
                     pixels,
+                    filter,
                 } => {
                     let pixels = pixels.unwrap_or(48);
+                    let most = crate::atlas::MAX_SPRITE_PIXELS;
                     ensure!(
-                        !name.is_empty()
-                            && file.ends_with(".png")
-                            && w > 0
-                            && h > 0
-                            && (1..=64).contains(&pixels),
+                        (1..=most).contains(&pixels),
+                        "sprite '{name}': pixels must be 1 to {most}"
+                    );
+                    ensure!(
+                        !name.is_empty() && file.ends_with(".png") && w > 0 && h > 0,
                         "invalid sprite '{name}'"
                     );
                     out.sheets
@@ -491,11 +599,8 @@ impl Campaign {
                             name,
                             rect: [x, y, w, h],
                             pixels,
+                            filter: filter.unwrap_or_default(),
                         });
-                    ensure!(
-                        out.sheets.len() <= 4,
-                        "sprites can come from at most four image files. Put several sprites side by side in one image"
-                    );
                     continue;
                 }
                 Cast { name, portrait } => {
@@ -526,6 +631,29 @@ impl Campaign {
                     out.subtitle = subtitle;
                     continue;
                 }
+                Difficulty(_) => continue,
+                Effects(options) => {
+                    ensure!(!effects_set, "duplicate effects definition");
+                    ensure!(
+                        (1..=600).contains(&options.duration),
+                        "effects duration must be 1 to 600 ticks"
+                    );
+                    effects_set = true;
+                    out.effects = options;
+                    continue;
+                }
+                Ui(options) => {
+                    ensure!(!ui_set, "duplicate ui definition");
+                    ensure!(
+                        options
+                            .portrait_size
+                            .is_none_or(|s| (64..=256).contains(&s)),
+                        "portrait_size must be 64 to 256"
+                    );
+                    ui_set = true;
+                    out.ui = options;
+                    continue;
+                }
                 Player(options) => {
                     ensure!(!player_set, "duplicate player definition");
                     options.validate()?;
@@ -535,6 +663,10 @@ impl Campaign {
                 }
                 Weapon(w) => {
                     out.gameplay.add_weapon(w)?;
+                    continue;
+                }
+                Ability(a) => {
+                    out.gameplay.add_ability(a)?;
                     continue;
                 }
                 Reaction(r) => {
@@ -574,10 +706,19 @@ impl Campaign {
             };
             ensure!(names.insert(name.clone()), "duplicate pattern '{name}'");
             let mut steps = Vec::new();
-            while let Some(Shot(step)) = commands.next_if(|v| matches!(v, Shot(_))) {
-                steps.push(step);
+            while let Some(step) = commands.next_if(|v| matches!(v, Shot(_) | Move(_))) {
+                steps.push(match step {
+                    Shot(mut step) => {
+                        if level.bullet_speed.is_some() || level.density.is_some() {
+                            step.tune(level.bullet_speed, level.density)?;
+                        }
+                        Step::Volley(step)
+                    }
+                    Move(glide) => Step::Move(glide),
+                    _ => unreachable!(),
+                });
             }
-            let id = add_steps(&mut out.library, &name, layer, steps)
+            let id = add_pattern(&mut out.library, &name, layer, steps)
                 .with_context(|| format!("pattern '{name}'"))?;
             shots += out.library.get(id).projectiles_per_loop();
             ensure!(shots <= 262144, "campaign exceeds projectile budget");
@@ -707,6 +848,11 @@ impl Campaign {
                                     "wave(\"{kind}\") needs a pattern. Add pattern = \"...\" here or in enemy(\"{kind}\", ...)"
                                 )
                             })?;
+                        let mut spec = spec;
+                        if level.enemy_health.is_some() {
+                            let kind = Arc::make_mut(&mut spec.kind);
+                            kind.health = level::health(kind.health, level.enemy_health)?;
+                        }
                         let spec = spec
                             .move_to(
                                 to_x.unwrap_or(x).into(),
@@ -735,6 +881,9 @@ impl Campaign {
                             bonus,
                             sway,
                             period,
+                            wander,
+                            survival,
+                            no_bomb,
                         }) = commands.next_if(|v| matches!(v, Phase { .. }))
                         {
                             ensure!(
@@ -745,9 +894,15 @@ impl Campaign {
                                 period != Some(0) && sway.unwrap_or(0) <= 4096,
                                 "invalid sway or period"
                             );
+                            ensure!(
+                                wander.is_none_or(|n| n > 0 && sway.is_none() && period.is_none()),
+                                "wander needs a positive tick interval and cannot be combined with sway or period"
+                            );
                             phases.push(BossPhase {
+                                survival: survival.unwrap_or(false),
+                                no_bomb: no_bomb.unwrap_or(false),
                                 name,
-                                health,
+                                health: level::health(health, level.boss_health)?,
                                 timeout: DurationTicks::seconds(seconds.into()),
                                 pattern: resolve(&pattern)?,
                                 capture_bonus: bonus.unwrap_or(50000).into(),
@@ -756,7 +911,9 @@ impl Campaign {
                                         amplitude: a.into(),
                                         period: period.unwrap_or(480).into(),
                                     },
-                                    None => Movement::Still,
+                                    None => wander.map_or(Movement::Still, |n| Movement::Wander {
+                                        interval: n.into(),
+                                    }),
                                 },
                             });
                         }
@@ -803,12 +960,31 @@ impl Campaign {
                 .all(|&i| i as usize <= out.stages.len()),
             "background for unknown stage"
         );
+        let frames: usize = out.sheets.values().map(Vec::len).sum();
+        ensure!(
+            frames + out.portraits.len() <= engine_render::MAX_ATLAS_FRAMES,
+            "too many sprite frames and portraits (maximum {})",
+            engine_render::MAX_ATLAS_FRAMES
+        );
+        level.apply(&mut out.gameplay.player);
         Ok(out)
     }
 
+    pub fn gameplay_for(&self, difficulty: Difficulty) -> &Gameplay {
+        self.variants
+            .get(&difficulty)
+            .map_or(&self.gameplay, |v| &v.gameplay)
+    }
+
     pub fn start<R: GameRules>(&self, config: &RunConfig) -> Run<R> {
-        let mut run = Run::with_stages(config, self.library.clone(), self.stages.clone());
-        self.gameplay.player.apply(&mut run.world);
+        let (library, stages) = self
+            .variants
+            .get(&config.difficulty)
+            .map_or((&self.library, &self.stages), |v| (&v.library, &v.stages));
+        let mut run = Run::with_stages(config, library.clone(), stages.clone());
+        self.gameplay_for(config.difficulty)
+            .player
+            .apply(&mut run.world);
         run
     }
 }
@@ -842,8 +1018,124 @@ mod tests {
     }
 
     #[test]
+    fn ui_overrides_are_optional() {
+        let c = compile("game{title='A',hero='Pip'} ui{sides=false,graze=false,accent='#1234ab'} stage('a',function() end)").unwrap();
+        assert_eq!(c.ui.sides, Some(false));
+        assert!(!c.ui.graze);
+        assert!(c.ui.score && c.ui.hud);
+        assert_eq!(c.ui.accent, Some(engine_render::rgba(18, 52, 171, 255)));
+        let c = compile("stage('a',function() end)").unwrap();
+        assert_eq!(c.ui.sides, None);
+        assert!(c.ui.graze);
+    }
+
+    #[test]
+    fn difficulty_overrides_only_the_selected_level() {
+        let c = compile(
+            r#"
+            difficulty("easy", { default=true, lives=6, auto_bomb=true, auto_fire=true,
+                density=50, bullet_speed=80, enemy_health=75, boss_health=50 })
+            player { lives=3, bombs=2 }
+            enemy("bug", { health=20, radius=8, pattern="ring" })
+            pattern("ring", function() ring{count=8} wait(1) end)
+            stage("s",function()
+                wave("bug", { x=10, y=10 })
+                boss{name="B", phases={{health=100,seconds=10,pattern="ring"}}}
+            end)
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.default_difficulty, Difficulty::Easy);
+        let v = &c.variants[&Difficulty::Easy];
+        assert_eq!(v.gameplay.player.lives, Some(6));
+        assert_eq!(v.gameplay.player.bombs, Some(2));
+        assert_eq!(v.gameplay.player.auto_bomb, Some(true));
+        assert_eq!(v.gameplay.player.auto_fire, Some(true));
+        assert_eq!(c.gameplay.player.lives, Some(3));
+        assert_eq!(c.gameplay_for(Difficulty::Hard).player.auto_fire, None);
+        let id = c.library.id("ring").unwrap();
+        assert_eq!(c.library.get(id).projectiles_per_loop(), 8);
+        assert_eq!(v.library.get(id).projectiles_per_loop(), 4);
+        let timeline = &v.stages[0].timeline;
+        assert!(
+            timeline
+                .iter()
+                .any(|(_, e)| matches!(e, StageEvent::Spawn(s) if s[0].kind.health == 15))
+        );
+        assert!(
+            timeline
+                .iter()
+                .any(|(_, e)| matches!(e, StageEvent::Encounter(b) if b.phases[0].health == 50))
+        );
+    }
+
+    #[test]
+    fn level_presets_are_reusable_across_stages() {
+        let c = compile(
+            r#"
+            enemy("bud", {})
+            local petal = { style = "petals", speed = 140 }
+            level { title = "A", steps = {
+                { row="bud", count=3, formation="arc", attack=petal },
+                { wave="bud", attack="curtain" }
+            }}
+            assert(petal.style == "petals")
+            level { title = "B", steps = {
+                { wave="bud", attack="curtain" },
+                { boss="Iris", phases={
+                    { attack="boxes", wander=120, no_bomb=true },
+                    { attack="drizzle", survival=true }
+                }}
+            }}
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.stages.len(), 2);
+        assert_eq!(c.library.iter().count(), 4);
+        assert_eq!(
+            c.library
+                .iter()
+                .find(|p| p.name.contains("boxes"))
+                .unwrap()
+                .projectiles_per_loop(),
+            120
+        );
+        assert!(
+            c.stages[0]
+                .timeline
+                .iter()
+                .any(|(_, e)| matches!(e, StageEvent::WaitUntilClear))
+        );
+    }
+
+    #[test]
     fn rejects_content_errors() {
         for src in [
+            "difficulty('easy',{}) difficulty('easy',{})",
+            "difficulty('easy',{default=true}) difficulty('normal',{default=true})",
+            "difficulty('medium',{})",
+            "difficulty('easy',{lives=0})",
+            "difficulty('easy',{density=201})",
+            "difficulty('hard',{bullet_speed=200}) pattern('p',function() ring{speed=2000} wait(1) end)",
+            "difficulty('easy',{auto_fire=1})",
+            "level{title='x',steps={{boss='A',attack='typo'}}}",
+            "level{title='x',steps={{wait=2,clear=true}}}",
+            "level{title='x',steps={{boss='A',attack='boxes',wander=0}}}",
+            "level{title='x',steps={{boss='A',attack='boxes',wander=20,sway=40}}}",
+            "pattern('p',function() square{size=0} end)",
+            "pattern('p',function() line{count=400,dx=500} end)",
+            "pattern('p',function() circle{dx=4} end)",
+            "pattern('p',function() rain{x=10} end)",
+            "effects{} effects{}",
+            "effects{bomb='invalid'}",
+            "effects{attack='invalid'}",
+            "effects{duration=0}",
+            "effects{attack_colour='red'}",
+            "ui{} ui{}",
+            "ui{sides=1}",
+            "ui{sidez=false}",
+            "ui{accent='red'}",
+            "stage('a',function() ui{} end)",
             "player{lives=0}",
             "player{speed=20} player{speed=40}",
             "weapon{speed=0}",
@@ -865,6 +1157,141 @@ mod tests {
         ] {
             let code = format!("{src}\nstage('last',function() end)");
             assert!(compile(&code).is_err(), "{src}");
+        }
+    }
+
+    #[test]
+    fn abilities_portraits_sprites_transforms_and_moves() {
+        let c = compile(
+            r#"
+            ability { name = "Crown Shift", key = "X", duration = 1.25, invincible = true,
+                fire_rate = 2, charges = 3, recharge_grazes = 60, effect = "halo" }
+            ability { name = "Lull", duration = 0.5, fire_rate = 1.5 }
+            ui { sides = false, portraits = true, portrait_layout = "above", portrait_size = 192 }
+            sprite("boss.King", { file = "king.png", x = 0, y = 0, w = 384, h = 384,
+                pixels = 192, filter = "nearest" })
+            pattern("bloom", function()
+                move { x = "left", y = 180, time = 1.2, ease = "smooth" }
+                ring { count = 24, speed = 180, after = { time = 1.5, split = 3, aimed = true, speed = 90 } }
+                wait(0.5)
+                ring { count = 8, after = 1, then_turn = 90, then_sprite = "pearl" }
+                wait(0.5)
+                move { x = 360 }
+                wait(1)
+            end)
+            stage("s", function() boss { name = "King", pattern = "bloom" } end)
+        "#,
+        )
+        .unwrap();
+        let abilities = c.gameplay.abilities();
+        assert_eq!(abilities.len(), 2);
+        assert_eq!(abilities[0].key(), AbilityKey::X);
+        assert_eq!(abilities[0].duration(), 150);
+        assert_eq!(abilities[0].max_charges(), 3);
+        assert_eq!(abilities[1].key(), AbilityKey::C);
+        assert!(!c.gameplay.bomb_enabled());
+        let states = c.gameplay.ability_states();
+        assert_eq!(c.gameplay.shot_interval(&states, 6), 6, "nothing active");
+        let active = [
+            AbilityState {
+                active: 1,
+                ..states[0]
+            },
+            AbilityState {
+                active: 1,
+                ..states[1]
+            },
+        ];
+        assert_eq!(c.gameplay.shot_interval(&active, 6), 3, "the fastest wins");
+        let mut graze = states.clone();
+        graze[0].charges = 1;
+        for _ in 0..60 {
+            c.gameplay.graze_abilities(&mut graze);
+        }
+        assert_eq!(graze[0].charges, 2);
+
+        assert_eq!(c.ui.portrait_layout, PortraitLayout::Above);
+        assert_eq!(c.ui.portrait_size, Some(192));
+        let region = &c.sheets["king.png"][0];
+        assert_eq!(region.pixels, 192);
+        assert_eq!(region.filter, crate::atlas::Filter::Nearest);
+
+        let bloom = c.library.get(c.library.id("bloom").unwrap());
+        assert_eq!(bloom.projectiles_per_loop(), 32);
+        assert_eq!(bloom.emission_ticks().collect::<Vec<_>>(), [0, 60]);
+        assert_eq!(bloom.period_ticks(), 240);
+    }
+
+    #[test]
+    fn new_calls_explain_mistakes() {
+        for (src, expected) in [
+            ("ability { duration = 1 }", "ability() needs a name"),
+            ("ability { name = 'a', key = 'q' }", "does not accept \"q\""),
+            (
+                "ability { name = 'a' } ability { name = 'b' }",
+                "two abilities use the C key",
+            ),
+            (
+                "ability { name = 'a', fire_rate = 20 }",
+                "fire_rate must be 0.25 to 10",
+            ),
+            (
+                "ability { name = 'a', charges = 0 }",
+                "charges must be 1 to 9",
+            ),
+            ("ability { name = 'a', effect = 'sparkle' }", "\"sparkle\""),
+            (
+                "ui { portrait_size = 999 }",
+                "portrait_size must be 64 to 256",
+            ),
+            ("ui { portrait_layout = 'under' }", "\"under\""),
+            (
+                "sprite('a', { file = 'a.png', x = 0, y = 0, w = 8, h = 8, pixels = 300 })",
+                "pixels must be 1 to 256",
+            ),
+            (
+                "stage('s', function() move { x = 1 } end)",
+                "move() steers the boss",
+            ),
+            (
+                "pattern('p', function() move { x = 1 } wait(1) end)",
+                "fires nothing",
+            ),
+            (
+                "pattern('p', function() ring { move = 1 } end)",
+                "no option `move`",
+            ),
+            (
+                "pattern('p', function() ring { split = 3 } wait(1) end)",
+                "need `after`",
+            ),
+            (
+                "pattern('p', function() ring { after = { split = 3 } } wait(1) end)",
+                "needs a time",
+            ),
+            (
+                "pattern('p', function() ring { after = { time = 1, fork = 3 } } wait(1) end)",
+                "no option `fork`",
+            ),
+            (
+                "pattern('p', function() ring { after = 1, split = 99 } wait(1) end)",
+                "split must be 1 to 32",
+            ),
+            (
+                "pattern('p', function() ring {} move { x = 900 } wait(1) end)",
+                "x must be 0 to 720",
+            ),
+            (
+                "pattern('p', function() ring {} move { time = 1 } wait(1) end)",
+                "needs x, y or both",
+            ),
+            (
+                "pattern('p', function() ring {} move { x = 1, ease = 'bouncy' } wait(1) end)",
+                "\"bouncy\"",
+            ),
+        ] {
+            let e = error_of(&format!("{src}\nstage('last', function() end)"));
+            assert!(e.contains(expected), "{src}: {e}");
         }
     }
 

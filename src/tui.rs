@@ -125,7 +125,17 @@ impl Launcher {
         else {
             return Ok(());
         };
-        if self.spawn(&["new".as_ref(), name.as_ref()], true)? {
+        let starters = [
+            "Night Shift - custom patterns and portraits",
+            "Moon Garden - four stages, sprites and music",
+        ];
+        let mut args = vec!["new".as_ref(), name.as_ref()];
+        match self.menu("Choose a starter game", &starters, 0)? {
+            Choice::Back => return Ok(()),
+            Choice::Pick(1) => args.push("--simple".as_ref()),
+            _ => {}
+        }
+        if self.spawn(&args, true)? {
             let items = ["Run it now", "Back to the menu"];
             if let Choice::Pick(0) = self.menu(&format!("Created {name}"), &items, 0)? {
                 self.spawn(&["run".as_ref(), name.as_ref()], false)?;

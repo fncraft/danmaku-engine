@@ -33,6 +33,13 @@ use std::io::Cursor;
 
 /// The widest texture WebGL2 guarantees.
 pub const MAX_ATLAS_WIDTH: u32 = 2048;
+/// The tallest texture WebGL2 guarantees.
+pub const MAX_ATLAS_HEIGHT: u32 = 2048;
+/// Lua sprites are packed into square cells of this many pixels; larger
+/// sprites take a square block of cells.
+pub const SPRITE_CELL: u32 = 64;
+/// The largest Lua sprite, in atlas pixels.
+pub const MAX_SPRITE_PIXELS: u16 = 256;
 /// Source pixels this transparent or fainter are dropped when downscaling
 /// portraits (painted haze around a figure).
 pub const PORTRAIT_ALPHA_FLOOR: u8 = 8;
@@ -81,13 +88,28 @@ impl Animation {
 pub struct SpriteRegion {
     pub name: String,
     pub rect: [u16; 4],
-    pub pixels: u8,
+    /// Size in the atlas: 1 to [`MAX_SPRITE_PIXELS`].
+    pub pixels: u16,
+    pub filter: Filter,
+}
+
+/// How artwork is resized into the atlas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Filter {
+    /// Average the source pixels: soft edges, good for painted art.
+    #[default]
+    Smooth,
+    /// Pick the nearest source pixel: crisp edges, good for pixel art.
+    Nearest,
 }
 
 /// Collects sheets and portraits, then composes them into one [`Atlas`].
 pub struct AtlasBuilder {
     sheet_size: u32,
     sheets: Vec<Image>,
+    /// Sheets holding Lua sprites, with their occupied cells.
+    loose: Vec<(usize, Vec<bool>)>,
     /// Bottom-row images with their size.
     row: Vec<Image>,
     row_size: u32,
@@ -119,6 +141,7 @@ impl AtlasBuilder {
         AtlasBuilder {
             sheet_size,
             sheets: Vec::new(),
+            loose: Vec::new(),
             row: Vec::new(),
             row_size: 0,
             names: Vec::new(),
@@ -199,18 +222,17 @@ impl AtlasBuilder {
         Ok(self)
     }
 
-    /// Repack arbitrary artwork into 64-pixel slots. A transparent square
-    /// around each source rectangle preserves its aspect ratio at draw time.
+    /// Repack arbitrary artwork into 64-pixel cells; larger sprites take a
+    /// square block of cells. A transparent square around each source
+    /// rectangle preserves its aspect ratio at draw time.
     pub fn add_regions(&mut self, label: &str, png: &[u8], regions: &[SpriteRegion]) -> Result<()> {
-        let cols = self.sheet_size / 64;
+        let cols = self.sheet_size / SPRITE_CELL;
         ensure!(
-            cols > 0 && regions.len() <= (cols * cols) as usize,
-            "{label}: too many sprite regions"
+            cols > 0 && self.rects.len() + regions.len() <= MAX_ATLAS_FRAMES,
+            "{label}: too many sprite frames (maximum {MAX_ATLAS_FRAMES})"
         );
         let src = decode_png(png).with_context(|| format!("decoding {label}"))?;
-        let mut sheet = Image::transparent(self.sheet_size, self.sheet_size);
-        let mut frames = Map::new();
-        for (index, region) in regions.iter().enumerate() {
+        for region in regions {
             let name = &region.name;
             let [x, y, w, h] = region.rect.map(u32::from);
             let side = w.max(h);
@@ -220,8 +242,14 @@ impl AtlasBuilder {
                 "{label}: invalid source rectangle for {name}"
             );
             ensure!(
-                (1..=64).contains(&px) && !frames.contains_key(name),
+                (1..=u32::from(MAX_SPRITE_PIXELS)).contains(&px) && !self.names.contains(name),
                 "{label}: invalid or duplicate sprite {name}"
+            );
+            let span = px.div_ceil(SPRITE_CELL);
+            ensure!(
+                span <= cols,
+                "{label}: {name} is {px} pixels, larger than a {} pixel sheet",
+                self.sheet_size
             );
             let mut cell = Image::transparent(side, side);
             for row in 0..h {
@@ -230,23 +258,58 @@ impl AtlasBuilder {
                 let bytes = 4 * w as usize;
                 cell.rgba[to..to + bytes].copy_from_slice(&src.rgba[from..from + bytes]);
             }
-            let tile = downscale(&cell, px, 0);
+            let tile = match region.filter {
+                Filter::Smooth => downscale(&cell, px, 0),
+                Filter::Nearest => resize_nearest(&cell, px),
+            };
             ensure!(
                 lowest_opaque_row(&tile).is_some(),
                 "{label}: empty sprite {name}"
             );
-            let left = index as u32 % cols * 64;
-            let top = index as u32 / cols * 64;
-            blit(&mut sheet, &tile, left, top)?;
-            frames.insert(
-                name.clone(),
-                serde_json::json!({"x":left,"y":top,"w":px,"h":px,"pivot":[px/2,px/2]}),
+            let (sheet, left, top) = self.place(span);
+            blit(&mut self.sheets[sheet], &tile, left, top)?;
+            self.push(
+                name,
+                [self.sheet_size * sheet as u32 + left, top, px, px],
+                [(px / 2) as f32; 2],
+                None,
             );
         }
-        let manifest =
-            serde_json::json!({"size":[self.sheet_size,self.sheet_size],"frames":frames});
-        self.add_sheet_image(label, sheet, &manifest.to_string())?;
         Ok(())
+    }
+
+    /// Reserve a `span` × `span` block of cells, first fit, row by row.
+    /// Cells are shared across files, so artists can keep each character
+    /// in a separate PNG without wasting a whole sheet.
+    fn place(&mut self, span: u32) -> (usize, u32, u32) {
+        let cols = self.sheet_size / SPRITE_CELL;
+        let free = |used: &[bool], at: u32| {
+            let (cx, cy) = (at % cols, at / cols);
+            cx + span <= cols
+                && cy + span <= cols
+                && (0..span)
+                    .all(|dy| (0..span).all(|dx| !used[((cy + dy) * cols + cx + dx) as usize]))
+        };
+        let found = self.loose.iter().enumerate().find_map(|(i, (_, used))| {
+            (0..cols * cols)
+                .find(|&at| free(used, at))
+                .map(|at| (i, at))
+        });
+        let (i, at) = found.unwrap_or_else(|| {
+            self.loose
+                .push((self.sheets.len(), vec![false; (cols * cols) as usize]));
+            self.sheets
+                .push(Image::transparent(self.sheet_size, self.sheet_size));
+            (self.loose.len() - 1, 0)
+        });
+        let (sheet, used) = &mut self.loose[i];
+        let (cx, cy) = (at % cols, at / cols);
+        for dy in 0..span {
+            for dx in 0..span {
+                used[((cy + dy) * cols + cx + dx) as usize] = true;
+            }
+        }
+        (*sheet, cx * SPRITE_CELL, cy * SPRITE_CELL)
     }
 
     /// Add a portrait to the row beneath the sheets, downscaled to `size`
@@ -293,24 +356,33 @@ impl AtlasBuilder {
         frame
     }
 
-    /// Compose the texture.
+    /// Compose the texture. Sheets sit side by side, wrapping into further
+    /// rows past [`MAX_ATLAS_WIDTH`]; portraits go in rows beneath them.
     pub fn finish(self) -> Result<Atlas> {
         let size = self.sheet_size;
-        let row_y = if self.sheets.is_empty() { 0 } else { size };
-        let width = (size * self.sheets.len() as u32)
-            .max(self.row_size * self.row.len() as u32)
-            .max(1);
-        let height = (row_y
-            + if self.row.is_empty() {
-                0
-            } else {
-                self.row_size
-            })
-        .max(1);
         ensure!(
-            width <= MAX_ATLAS_WIDTH,
-            "the atlas would be {width} pixels wide; WebGL2 only guarantees {MAX_ATLAS_WIDTH}"
+            size <= MAX_ATLAS_WIDTH && self.row_size <= MAX_ATLAS_WIDTH,
+            "atlas sheets and portraits must be at most {MAX_ATLAS_WIDTH} pixels"
         );
+        let per_row = (MAX_ATLAS_WIDTH / size.max(1)) as usize;
+        let faces_per_row = (MAX_ATLAS_WIDTH / self.row_size.max(1)) as usize;
+        let row_y = size * self.sheets.len().div_ceil(per_row) as u32;
+        let width = (size * self.sheets.len().min(per_row) as u32)
+            .max(self.row_size * self.row.len().min(faces_per_row) as u32)
+            .max(1);
+        let height = (row_y + self.row_size * self.row.len().div_ceil(faces_per_row) as u32).max(1);
+        ensure!(
+            height <= MAX_ATLAS_HEIGHT,
+            "the sprites and portraits need a {width} × {height} atlas; WebGL2 only guarantees {MAX_ATLAS_WIDTH} × {MAX_ATLAS_HEIGHT}. Use fewer or smaller sprites (lower `pixels`) or a smaller portrait_size"
+        );
+        // Sheet `i` and portrait `i` in the finished texture.
+        let sheet_at = |i: usize| (size * (i % per_row) as u32, size * (i / per_row) as u32);
+        let face_at = |i: usize| {
+            (
+                self.row_size * (i % faces_per_row) as u32,
+                row_y + self.row_size * (i / faces_per_row) as u32,
+            )
+        };
         ensure!(
             self.rects.len() <= MAX_ATLAS_FRAMES,
             "too many atlas frames ({}; at most {MAX_ATLAS_FRAMES})",
@@ -318,19 +390,25 @@ impl AtlasBuilder {
         );
         let mut image = Image::transparent(width, height);
         for (i, sheet) in self.sheets.iter().enumerate() {
-            blit(&mut image, sheet, size * i as u32, 0)?;
+            let (x, y) = sheet_at(i);
+            blit(&mut image, sheet, x, y)?;
         }
         for (i, portrait) in self.row.iter().enumerate() {
-            blit(&mut image, portrait, self.row_size * i as u32, row_y)?;
+            let (x, y) = face_at(i);
+            blit(&mut image, portrait, x, y)?;
         }
+        // Rectangles were recorded as if every sheet and portrait sat in
+        // one long strip.
         let rects = self
             .rects
             .into_iter()
-            .map(|r| {
-                if r[1] == u32::MAX {
-                    [r[0], row_y, r[2], r[3]]
+            .map(|[x, y, w, h]| {
+                if y == u32::MAX {
+                    let (fx, fy) = face_at((x / self.row_size) as usize);
+                    [fx, fy, w, h]
                 } else {
-                    r
+                    let (sx, sy) = sheet_at((x / size) as usize);
+                    [sx + x % size, sy + y, w, h]
                 }
             })
             .collect();
@@ -439,6 +517,22 @@ pub fn downscale(image: &Image, size: u32, alpha_floor: u8) -> Image {
                 (b / a) as u8,
                 (a / n.max(1)) as u8,
             ]);
+        }
+    }
+    out
+}
+
+/// Resize an image to `size` × `size` by taking the source pixel under
+/// the centre of each output pixel. Keeps pixel art crisp.
+pub fn resize_nearest(image: &Image, size: u32) -> Image {
+    let mut out = Image::transparent(size, size);
+    for oy in 0..size {
+        let sy = ((2 * oy + 1) as u64 * image.height as u64 / (2 * size as u64)) as u32;
+        for ox in 0..size {
+            let sx = ((2 * ox + 1) as u64 * image.width as u64 / (2 * size as u64)) as u32;
+            let i = ((sy * image.width + sx) * 4) as usize;
+            let o = ((oy * size + ox) * 4) as usize;
+            out.rgba[o..o + 4].copy_from_slice(&image.rgba[i..i + 4]);
         }
     }
     out
@@ -581,5 +675,90 @@ mod tests {
         let small = downscale(&img, 2, PORTRAIT_ALPHA_FLOOR);
         assert_eq!(&small.rgba[0..3], &[10, 20, 30]);
         assert_eq!(small.rgba[4 + 3], 0, "haze-only pixel must be empty");
+    }
+
+    fn solid_png(side: u32) -> Vec<u8> {
+        let mut rgba = vec![0u8; (4 * side * side) as usize];
+        for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // A checkerboard, so smoothing would blur it to grey.
+            let on = (i as u32 % side + i as u32 / side).is_multiple_of(2);
+            *px = if on {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 255]
+            };
+        }
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, side, side);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&rgba)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn large_sprites_take_blocks_of_cells_and_sheets_wrap_into_rows() {
+        let region = |name: &str, pixels, filter| SpriteRegion {
+            name: name.into(),
+            rect: [0, 0, 8, 8],
+            pixels,
+            filter,
+        };
+        let mut b = AtlasBuilder::default();
+        let png = solid_png(8);
+        b.add_regions("small", &png, &[region("a", 32, Filter::Smooth)])
+            .unwrap();
+        // 192 pixels take 3 × 3 cells beside the first one.
+        b.add_regions("big", &png, &[region("big", 192, Filter::Nearest)])
+            .unwrap();
+        b.add_regions("small", &png, &[region("b", 32, Filter::Smooth)])
+            .unwrap();
+        // Four 256-pixel sprites fill a sheet each from here on.
+        let huge: Vec<_> = (0..20)
+            .map(|i| region(&format!("h{i}"), 256, Filter::Nearest))
+            .collect();
+        b.add_regions("huge", &png, &huge).unwrap();
+        let atlas = b.finish().unwrap();
+        let rect = |name: &str| atlas.rects[atlas.frame(name).unwrap().index as usize];
+        assert_eq!(rect("a"), [0, 0, 32, 32]);
+        assert_eq!(rect("big"), [64, 0, 192, 192]);
+        assert_eq!(rect("b"), [256, 0, 32, 32]);
+        // Twenty 256-pixel sprites: four in the first sheet's free corner
+        // rows, then four per sheet, wrapping after four sheets.
+        assert!(atlas.image.width <= MAX_ATLAS_WIDTH);
+        assert!(atlas.image.height > 512);
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..20 {
+            let [x, y, w, h] = rect(&format!("h{i}"));
+            assert!(x + w <= atlas.image.width && y + h <= atlas.image.height);
+            assert!(seen.insert((x, y)), "no two sprites share a block");
+        }
+        // Nearest keeps a hard checkerboard; one texel is pure white or black.
+        let [x, y, ..] = rect("big");
+        let i = ((y * atlas.image.width + x) * 4) as usize;
+        assert!(matches!(atlas.image.rgba[i], 0 | 255));
+        let too_many: Vec<_> = (0..80)
+            .map(|i| region(&format!("x{i}"), 256, Filter::Smooth))
+            .collect();
+        let mut b = AtlasBuilder::default();
+        b.add_regions("many", &png, &too_many).unwrap();
+        assert!(b.finish().is_err(), "past 2048 × 2048");
+    }
+
+    #[test]
+    fn portraits_wrap_into_rows() {
+        let mut b = AtlasBuilder::new(8);
+        for i in 0..9 {
+            b.add_portrait(&format!("p{i}"), &portrait_png(), 256)
+                .unwrap();
+        }
+        let atlas = b.finish().unwrap();
+        assert_eq!((atlas.image.width, atlas.image.height), (2048, 512));
+        let p8 = atlas.frame("p8").unwrap();
+        assert_eq!(atlas.rects[p8.index as usize], [0, 256, 256, 256]);
     }
 }

@@ -1,8 +1,37 @@
 # Make a danmaku game in Lua
 
-[API reference](reference.md) · [Shortcuts](#shortcuts-and-full-control) · [Project files and modules](#split-your-game-into-modules) · [Export](#share-your-game) · [Troubleshooting](#troubleshooting)
+[API reference](reference.md) · [Combat effects](#try-a-different-bomb) · [Shortcuts](#shortcuts-and-full-control) · [Project files and modules](#split-your-game-into-modules) · [Export](#share-your-game) · [Troubleshooting](#troubleshooting)
 
 The `danmaku` command runs Lua games. It includes the player, collisions, scoring, menus, a pixel font and built-in art. You can make a campaign by editing Lua files and adding your own portraits and music.
+
+## Start with a four-stage game
+
+```sh
+cargo build
+./target/debug/danmaku new garden --simple
+./target/debug/danmaku run garden
+```
+
+[Moon Garden](../../examples/moon-garden/main.lua) has one editable **main.lua** plus an **art/** folder. Choose **Start Story** or **Stage Select**. Left and Right change the difficulty. Easy includes automatic shooting and bombs. Press Z to advance dialogue.
+
+1. Change `loadout = "satellites"` to `"spread"` or `"needle"` in the [player settings](reference.md#player).
+2. Replace **art/player.png** with a single square PNG or a horizontal strip of square frames. Add **art/player_left.png** to change the pose while moving left. The [asset guide](reference.md#assets) lists all the automatic filenames.
+3. Edit a [level](reference.md#level). Change a formation, swap an attack, or copy a boss phase into another encounter.
+4. Save and press **Shift+R** for a fresh run from the current stage. **R** restarts the full campaign. To skip directly to the finale, run `./target/debug/danmaku run garden --stage 4 --difficulty easy`.
+
+## Try a different bomb
+
+In Moon Garden, replace the existing `effects` block near the top of **main.lua**. In the Night Shift starter, add it to **setup.lua**.
+
+```lua
+effects {
+    attack = "comet", attack_colour = "#97F6FF",
+    bomb = "pillars", bomb_colour = "#FFCF68",
+    duration = seconds(1.2)
+}
+```
+
+Save, press **Shift+R**, then hold **Z** to shoot and press **X** during combat. Try `"lotus"` for petals or `"nova"` for rays. Change `bomb_damage` in the existing `player` table to adjust damage. See the [effects reference](reference.md#effects) for the visual presets, a screenshot, and instructions for loading your own artwork.
 
 ## Run your first game
 
@@ -14,7 +43,7 @@ cargo build
 ./target/debug/danmaku run mygame
 ```
 
-Choose a new folder name. The runner creates a playable project with these files. You can also run `./target/debug/danmaku` with no arguments and pick **Make a new game folder** and then **Run it now** from the menu.
+Choose a new folder name. The runner creates a playable project with these files. You can also run `./target/debug/danmaku` with no arguments and pick **Make a new game folder**, **Night Shift** and then **Run it now** from the menu.
 
 | File | First thing to try |
 |---|---|
@@ -117,7 +146,7 @@ Use `every = 0.5` on any shot for the pause after it, in seconds, and `seconds(1
 
 ## Split your game into modules
 
-The generated main.lua starts with `require("setup")`. This runs setup.lua before the stages. For larger projects, put reusable definitions in separate files. For example, create **mygame/cast/pip.lua**.
+The Night Shift starter’s main.lua starts with `require("setup")`. This runs setup.lua before the stages. For larger projects, put reusable definitions in separate files. For example, create **mygame/cast/pip.lua**.
 
 ```lua
 return function(text)

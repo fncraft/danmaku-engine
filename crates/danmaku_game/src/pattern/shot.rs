@@ -1,6 +1,6 @@
 //! What a single projectile looks like and how it moves.
 
-use danmaku::{Layer, SpriteId};
+use danmaku::{Layer, SpriteId, Transform};
 use engine_core::{Angle, Fixed, TICK_RATE, Vec2Fx};
 
 const TICKS: i32 = TICK_RATE as i32;
@@ -78,6 +78,8 @@ pub struct Shot {
     pub lifetime: u32,
     /// Move to another layer at this age in ticks.
     pub becomes: Option<(Layer, u32)>,
+    /// Split or change course at an age.
+    pub then: Option<Transform>,
     pub aim: Aim,
     pub origin: Origin,
 }
@@ -103,6 +105,7 @@ impl Shot {
             gravity: Vec2Fx::ZERO,
             lifetime: 0,
             becomes: None,
+            then: None,
             aim: Aim::Angle(Angle::DOWN),
             origin: Origin::Emitter,
         }
@@ -157,6 +160,12 @@ impl Shot {
     /// look follow) once the projectile is `after_ticks` old.
     pub fn becomes(mut self, layer: impl Into<Layer>, after_ticks: u32) -> Self {
         self.becomes = Some((layer.into(), after_ticks.max(1)));
+        self
+    }
+
+    /// Split, re-aim or change speed later in flight. See [`Transform`].
+    pub fn then(mut self, transform: Transform) -> Self {
+        self.then = Some(transform);
         self
     }
 

@@ -23,7 +23,7 @@ use engine_core::{DeterministicRng, Fixed, StateHasher, TICK_RATE, Vec2Fx};
 use std::sync::Arc;
 
 /// A kind of enemy: its toughness, size and reward.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EnemyType<N = &'static str> {
     /// Distinguishes kinds in the state hash and for presentation; unique
     /// within a game.
@@ -273,6 +273,7 @@ impl Enemy {
                     player,
                     rng,
                     bullets,
+                    movement: None,
                 },
             );
         }

@@ -28,3 +28,12 @@ pattern("echo", function()
     ring { count = 16, speed = 145, curve = 22, sprite = "star" }
     wait(0.8)
 end)
+
+-- Optional compact HUD. Uncomment and change just the settings you want.
+-- ui { sides = false, numbers = true, accent = "#80eaff" }
+
+-- Try with --difficulty easy, or add default = true inside the braces.
+-- difficulty("easy", {
+--     lives = 6, bombs = 4, auto_bomb = true, auto_fire = true,
+--     bullet_speed = 80, density = 75, boss_health = 85
+-- })

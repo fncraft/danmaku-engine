@@ -1,7 +1,7 @@
 //! Cover art and navigation for campaigns with a stage-zero background.
 use crate::{
-    CYAN, DIM, GOLD, INK, KeyboardState, MenuInput, Screen, Shape, SpriteInstance, Starfall, Ui,
-    rgba, story::Story,
+    CYAN, DIM, Difficulty, GOLD, INK, KeyCode, KeyboardState, MenuInput, Screen, Shape,
+    SpriteInstance, Starfall, Ui, rgba, story::Story,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,6 +32,14 @@ impl Starfall {
             Screen::Controls => (0, 1),
             _ => return,
         };
+        if !matches!(self.screen, Screen::Controls) {
+            for (key, step) in [(KeyCode::ArrowLeft, 3), (KeyCode::ArrowRight, 1)] {
+                if keys.was_pressed(key) {
+                    self.difficulty =
+                        Difficulty::ALL[(self.difficulty.index() as usize + step) % 4];
+                }
+            }
+        }
         let action = MenuInput::read(keys, &mut cursor, len);
         keys.end_sample();
         self.choose(cursor, action, quit);
@@ -65,7 +73,7 @@ impl Story {
         self.campaign.backgrounds.contains_key(&0)
     }
 
-    pub fn cover(&self, ui: &mut Ui, screen: Screen, time: f32) {
+    pub fn cover(&self, ui: &mut Ui, screen: Screen, time: f32, difficulty: Difficulty) {
         // Keep the text readable against arbitrary key art. Leave the right side clear.
         for i in 0..72 {
             ui.rect(
@@ -174,8 +182,17 @@ impl Story {
             }
             _ => {}
         }
+        if !matches!(screen, Screen::Controls) {
+            ui.text(
+                &format!("Difficulty   < {difficulty:?} >"),
+                left,
+                595.,
+                2.2,
+                CYAN,
+            );
+        }
         let hint = if matches!(screen, Screen::Title { .. }) {
-            "Arrows  Move     Z / Enter  Select"
+            "Up/Down  Move   Left/Right  Level   Z  Select"
         } else {
             "Z / Enter  Select     Esc  Back"
         };

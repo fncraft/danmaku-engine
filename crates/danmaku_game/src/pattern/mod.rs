@@ -37,8 +37,8 @@ mod runner;
 mod shot;
 
 pub use builder::{
-    Action, Formation, MAX_SPAWNS_PER_TICK, Pattern, PatternBuilder, PatternError, Tracks, compile,
-    compile_with_sprites,
+    Action, Ease, Formation, MAX_SPAWNS_PER_TICK, Pattern, PatternBuilder, PatternError, Tracks,
+    compile, compile_with_sprites,
 };
-pub use runner::{EmitContext, PatternId, PatternLibrary, PatternRunner};
+pub use runner::{EmitContext, MoveOrder, PatternId, PatternLibrary, PatternRunner};
 pub use shot::{Aim, Origin, Shot, ShotStyle};

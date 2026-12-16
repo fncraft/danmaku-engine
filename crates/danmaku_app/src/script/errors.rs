@@ -10,12 +10,16 @@ pub(super) fn call_name(row: &serde_json::Map<String, serde_json::Value>) -> Str
             row.get("shape").and_then(|v| v.as_str()).unwrap_or("shot")
         ),
         "reaction" => "on()".into(),
+        "move" => "move()".into(),
+        "ability" => "ability()".into(),
         "clip" => "animation()".into(),
         "phase" => "boss phase".into(),
         "end" => "stage_clear()".into(),
         "clear" => "wait_clear()".into(),
-        "pattern" | "stage" | "game" | "player" | "weapon" | "enemy" | "sprite" | "background"
-        | "wait" | "music" | "say" | "wave" | "boss" => format!("{op}()"),
+        "pattern" | "stage" | "game" | "difficulty" | "effects" | "ui" | "player" | "weapon"
+        | "enemy" | "sprite" | "background" | "wait" | "music" | "say" | "wave" | "boss" => {
+            format!("{op}()")
+        }
         _ => op.into(),
     }
 }

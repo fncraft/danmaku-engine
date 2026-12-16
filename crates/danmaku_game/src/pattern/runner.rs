@@ -1,6 +1,6 @@
 //! Playing compiled patterns.
 
-use super::builder::{Action, Formation, Pattern, PatternError};
+use super::builder::{Action, Ease, Formation, Pattern, PatternError};
 use super::shot::{Aim, Origin};
 use danmaku::{BulletTemplate, BulletWorld, emit};
 use engine_core::{Angle, DeterministicRng, Fixed, StateHasher, Vec2Fx};
@@ -67,6 +67,24 @@ impl PatternLibrary {
         &self.patterns[id.0 as usize]
     }
 
+    /// Reuse a campaign's compiled attacks after the level-specific built-ins.
+    /// The timeline refers to pattern IDs, so the built-in slots must match.
+    pub fn share_campaign_patterns(&mut self, source: &Self, builtin_count: usize) -> bool {
+        if self.sprite_count != source.sprite_count
+            || self.patterns.len() != builtin_count
+            || !self
+                .iter()
+                .map(|p| &p.name)
+                .eq(source.iter().take(builtin_count).map(|p| &p.name))
+        {
+            return false;
+        }
+        self.patterns
+            .extend_from_slice(&source.patterns[builtin_count..]);
+        self.by_name.clone_from(&source.by_name);
+        true
+    }
+
     /// Look up a pattern by name.
     pub fn id(&self, name: &str) -> Option<PatternId> {
         self.by_name.get(name).copied()
@@ -85,6 +103,17 @@ pub struct EmitContext<'a> {
     pub player: Vec2Fx,
     pub rng: &'a mut DeterministicRng,
     pub bullets: &'a mut BulletWorld,
+    /// Set when the pattern asks its emitter to move. Bosses obey; other
+    /// emitters may ignore it.
+    pub movement: Option<MoveOrder>,
+}
+
+/// A request from a pattern to glide its emitter somewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveOrder {
+    pub to: Vec2Fx,
+    pub ticks: u32,
+    pub ease: Ease,
 }
 
 /// Plays one pattern on a loop.
@@ -141,6 +170,14 @@ fn random_offset(rng: &mut DeterministicRng, spread: Angle) -> Angle {
 }
 
 fn execute(action: &Action, cx: &mut EmitContext<'_>) {
+    if let Formation::Move { x, y, ticks, ease } = action.formation {
+        cx.movement = Some(MoveOrder {
+            to: Vec2Fx::new(x.unwrap_or(cx.origin.x), y.unwrap_or(cx.origin.y)),
+            ticks,
+            ease,
+        });
+        return;
+    }
     let shot = &action.shot;
     let origin = match shot.origin {
         Origin::Emitter => cx.origin,
@@ -171,6 +208,7 @@ fn execute(action: &Action, cx: &mut EmitContext<'_>) {
         layer_change: shot
             .becomes
             .map(|(to, at_age)| danmaku::LayerChange { at_age, to }),
+        transform: shot.then,
     };
 
     match action.formation {
@@ -194,6 +232,7 @@ fn execute(action: &Action, cx: &mut EmitContext<'_>) {
                 cx.bullets.queue(template.spawn(at, angle, speed));
             }
         }
+        Formation::Move { .. } => unreachable!("handled above"),
         Formation::Square {
             per_side,
             half_size,
@@ -207,7 +246,9 @@ fn execute(action: &Action, cx: &mut EmitContext<'_>) {
                 let rot = angle + Angle::QUARTER * side;
                 for k in 0..n {
                     // From -half to +half (exclusive), along the side.
-                    let along = half_size * 2 * k / n - half_size;
+                    let along = Fixed::from_raw(
+                        ((i64::from(half_size.raw()) * 2 * i64::from(k)) / i64::from(n)) as i32,
+                    ) - half_size;
                     let local = Vec2Fx::new(half_size, along);
                     let offset = local.rotate(rot);
                     let mut spawn = template.spawn(origin + offset, Angle::ZERO, Fixed::ZERO);
@@ -232,6 +273,7 @@ mod tests {
             player: Vec2Fx::from_ints(360, 800),
             rng,
             bullets,
+            movement: None,
         }
     }
 
