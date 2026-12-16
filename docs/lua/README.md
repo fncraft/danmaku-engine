@@ -14,7 +14,7 @@ cargo build
 ./target/debug/danmaku run mygame
 ```
 
-Choose a new folder name. The runner creates a playable project with these files.
+Choose a new folder name. The runner creates a playable project with these files. You can also run `./target/debug/danmaku` with no arguments and pick **Make a new game folder** and then **Run it now** from the menu.
 
 | File | First thing to try |
 |---|---|

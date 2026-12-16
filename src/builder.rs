@@ -23,8 +23,9 @@ pub fn command() -> Option<Result<()>> {
 danmaku run <folder|main.lua> [--play]
 danmaku check <folder|main.lua>
 danmaku build <folder|main.lua> [--wasm]
+danmaku demo
 
-Run without arguments for the Starfall demo."
+Run without arguments for a menu of these commands."
             );
             Some(Ok(()))
         }

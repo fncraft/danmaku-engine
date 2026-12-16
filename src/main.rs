@@ -1,4 +1,5 @@
-//! Lua game runner and builder. Run without arguments for the Starfall demo.
+//! Lua game runner and builder. Without arguments, a terminal shows a menu
+//! of the commands; `danmaku demo` plays the Starfall demo.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod builder;
@@ -6,6 +7,8 @@ mod menu;
 mod preview;
 mod rules;
 mod story;
+#[cfg(not(target_arch = "wasm32"))]
+mod tui;
 mod wings;
 
 use anyhow::Result;
@@ -657,6 +660,11 @@ fn run() -> Result<()> {
     if let Some(result) = builder::command() {
         return result;
     }
+    // A packaged game always opens straight into itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::args_os().len() == 1 && !story::embedded::CUSTOM && tui::launch()? {
+        return Ok(());
+    }
     let mut shell = ShellOptions::default();
     shell.window.title = "Starfall".into();
     let mut start = false;
@@ -706,6 +714,8 @@ fn run() -> Result<()> {
                 start = true;
                 true
             }
+            // Starfall, as when no arguments are given outside a terminal.
+            "demo" => true,
             _ => false,
         })
     })?;

@@ -28,10 +28,17 @@ Built for and extracted from
 
 ## Make a game in Lua
 
-Build the runner once, then use it to create and play a project.
+Build the runner once, then start it with no arguments for a menu that
+makes game folders and runs, checks and builds games:
 
 ```sh
 cargo build
+./target/debug/danmaku
+```
+
+Each choice runs one of these commands, which you can also type yourself:
+
+```sh
 ./target/debug/danmaku new mygame
 ./target/debug/danmaku check mygame
 ./target/debug/danmaku run mygame
@@ -39,7 +46,7 @@ cargo build
 ./target/debug/danmaku build mygame --wasm
 ```
 
-Builds go to `target/games/`. To try the included campaign, run
+`danmaku demo` plays the built-in Starfall demo. Builds go to `target/games/`. To try the included campaign, run
 `cargo run -- run games/thirteenth-bell`.
 
 Edit **mygame/setup.lua** for player movement, weapons, bomb and graze

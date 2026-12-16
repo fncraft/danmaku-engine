@@ -11,6 +11,10 @@ publish.workspace = true
 danmaku_app.workspace = true
 anyhow.workspace = true
 
+# The terminal launcher shown when `danmaku` runs without arguments.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crossterm = "0.29"
+
 [build-dependencies]
 serde_json.workspace = true
 

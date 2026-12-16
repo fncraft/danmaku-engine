@@ -29,7 +29,7 @@ pub fn create(folder: &str) -> Result<()> {
     ] {
         fs::write(root.join(name), bytes)?;
     }
-    println!("Created {folder}/main.lua. Run with cargo run -- run {folder:?}");
+    println!("Created {folder}/main.lua. Run it with: danmaku run {folder:?}");
     Ok(())
 }
 
