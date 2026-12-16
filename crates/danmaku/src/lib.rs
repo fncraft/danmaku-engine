@@ -1,6 +1,6 @@
 //! # danmaku
 //!
-//! A generic, deterministic projectile engine (PLAN.md §9–10).
+//! A generic, deterministic projectile engine.
 //!
 //! * [`BulletWorld`] stores projectiles as a structure of arrays with
 //!   generational [`BulletId`]s, a deferred spawn queue and a fixed capacity
@@ -11,7 +11,7 @@
 //!   arithmetic, so fast projectiles can never tunnel through a target.
 //!
 //! Projectiles belong to a numbered [`Layer`]; the game decides what layers
-//! mean (Istanbul's shores). This crate never names them.
+//! mean (colours, dimensions, shores...). This crate never names them.
 
 pub mod collision;
 pub use collision::SweptCircle;

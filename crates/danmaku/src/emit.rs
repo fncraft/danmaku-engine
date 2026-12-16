@@ -1,7 +1,7 @@
 //! Formation helpers: rings and fans built from a shared template.
 //!
 //! A pattern emits a whole formation with one call; the projectiles then
-//! follow cheap per-bullet motion rules (PLAN.md §9, "Shared emitters").
+//! follow cheap per-bullet motion rules.
 
 use crate::layer::Layer;
 use crate::world::{BulletSpawn, BulletWorld, SpriteId};

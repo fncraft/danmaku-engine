@@ -6,7 +6,7 @@
 //! Everything in this crate is **platform independent and bit-exact**. Gameplay
 //! code must express positions, velocities, angles and durations using these
 //! types so that identical inputs produce identical simulations on every
-//! machine (see PLAN.md §14, "Determinism and replays").
+//! machine, which is what makes replays possible.
 //!
 //! Floating point appears in exactly two places:
 //!

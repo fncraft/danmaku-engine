@@ -1,6 +1,6 @@
 //! Reading a presented frame back to the CPU.
 //!
-//! Used for screenshots and, later, golden-image tests (PLAN.md §18). The
+//! Used for screenshots and, later, golden-image tests. The
 //! swapchain is created with `COPY_SRC` when the surface supports it; if it
 //! does not, captures quietly return nothing.
 

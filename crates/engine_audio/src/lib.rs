@@ -1,6 +1,6 @@
 //! # engine_audio
 //!
-//! Music playback for the game (PLAN.md §16). It plays whatever looping
+//! Music playback for games. It plays whatever looping
 //! tracks it is handed and knows nothing about stages or bosses.
 //!
 //! [`Music`] drives two mixers with the same commands:

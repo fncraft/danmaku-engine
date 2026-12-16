@@ -1,4 +1,4 @@
-//! Exact swept circle collision (PLAN.md §10).
+//! Exact swept circle collision.
 //!
 //! Both the projectile and the target move during a tick. We test whether
 //! the closest approach of their *relative* motion over the tick comes within

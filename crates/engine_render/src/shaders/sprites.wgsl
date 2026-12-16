@@ -31,12 +31,8 @@ const SHAPE_HITBOX: u32 = 4u;
 const SHAPE_SHOT: u32 = 5u;
 const SHAPE_ROSETTE: u32 = 6u;
 const SHAPE_RECT: u32 = 7u;
-const SHAPE_CAT: u32 = 8u;
-const SHAPE_TEA_GLASS: u32 = 9u;
-const SHAPE_SEAGULL: u32 = 10u;
-const SHAPE_BAG: u32 = 11u;
 const SHAPE_FISH: u32 = 12u;
-const SHAPE_CLOCK_HAND: u32 = 13u;
+const SHAPE_ARROW: u32 = 13u;
 const SHAPE_IMAGE: u32 = 14u;
 
 const FLAG_INACTIVE: u32 = 1u;
@@ -83,7 +79,7 @@ fn fill(d: f32, edge: f32) -> f32 {
 }
 
 // Typical bullet shading: bright core, saturated body, dark outline that
-// keeps projectiles readable over any background (PLAN.md §2).
+// keeps projectiles readable over any background.
 fn ornament(d: f32, colour: vec3<f32>) -> vec4<f32> {
     let body = fill(d, 1.0);
     let inner = fill(d, 0.78);
@@ -95,7 +91,7 @@ fn ornament(d: f32, colour: vec3<f32>) -> vec4<f32> {
 }
 
 // Inactive projectiles keep their silhouette as a translucent outline so the
-// geometry of the attack stays readable (PLAN.md §4). Emphasised ones (about
+// geometry of the attack stays readable. Emphasised ones (about
 // to become dangerous) get a thicker, brighter outline.
 fn inactive_outline(d: f32, colour: vec3<f32>, emphasis: bool) -> vec4<f32> {
     let width = select(0.10, 0.18, emphasis);
@@ -122,21 +118,6 @@ fn ornament_distance(shape: u32, p: vec2<f32>) -> f32 {
         return fish_distance(p);
     }
     return length(p);
-}
-
-// Flat enemy body with a dark outline.
-fn creature(d: f32, colour: vec3<f32>) -> vec4<f32> {
-    let body = fill(d, 1.0);
-    let inner = fill(d, 0.82);
-    let outline = vec3<f32>(0.05, 0.03, 0.08);
-    // Soft top-light so shapes read as volumes.
-    return vec4<f32>(mix(outline, colour, inner), body);
-}
-
-fn eyes(p: vec2<f32>, at: vec2<f32>, size: f32) -> f32 {
-    let l = length(p - vec2<f32>(-at.x, at.y));
-    let r = length(p - vec2<f32>(at.x, at.y));
-    return fill(min(l, r) / size, 1.0);
 }
 
 // An atlas frame (straight alpha) tinted by the instance colour.
@@ -226,46 +207,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         case SHAPE_FISH: {
             result = ornament(fish_distance(p), colour);
         }
-        case SHAPE_CAT: {
-            // Head plus two pointed ears.
-            let head = length((p - vec2<f32>(0.0, 0.15)) / vec2<f32>(0.85, 0.75));
-            let ear_l = (abs(p.x + 0.5) * 1.6 + (p.y + 0.3) * -1.0 + 0.1) / 0.55;
-            let ear_r = (abs(p.x - 0.5) * 1.6 + (p.y + 0.3) * -1.0 + 0.1) / 0.55;
-            let ears = max(min(ear_l, ear_r), (p.y + 0.95) * -4.0);
-            var c = creature(min(head, max(ears, -p.y - 0.95)), colour);
-            let eye = eyes(p, vec2<f32>(0.3, 0.1), 0.12);
-            c = vec4<f32>(mix(c.rgb, vec3<f32>(0.95, 0.9, 0.4), eye), c.a);
-            result = c;
-        }
-        case SHAPE_TEA_GLASS: {
-            // Tulip glass: narrow waist, flared rim, saucer.
-            let width = 0.45 + 0.18 * cos((p.y + 0.1) * 3.2);
-            let glass = max(abs(p.x) / width, abs(p.y + 0.05) / 0.8);
-            let saucer = max(abs(p.x) / 0.9, abs(p.y - 0.85) / 0.12);
-            var c = creature(min(glass, saucer), colour);
-            // Tea level: darker red below the waist.
-            let tea = step(-0.05, p.y) * fill(glass, 0.8);
-            c = vec4<f32>(mix(c.rgb, c.rgb * vec3<f32>(0.75, 0.35, 0.2), tea), c.a);
-            result = c;
-        }
-        case SHAPE_SEAGULL: {
-            // A shallow "M" of wings around a small body.
-            let wing = abs(p.y + 0.35 * abs(p.x) - 0.2 + 0.35 * abs(sin(p.x * 3.14))) / 0.22;
-            let span = abs(p.x) / 1.0;
-            let wings = max(wing, span);
-            let body = length(p / vec2<f32>(0.28, 0.35));
-            result = creature(min(wings, body), colour);
-        }
-        case SHAPE_BAG: {
-            let bag = max(abs(p.x) / 0.72, abs(p.y - 0.18) / 0.72);
-            let handle = abs(length((p - vec2<f32>(0.0, -0.5)) / vec2<f32>(0.32, 0.35)) - 1.0) / 0.25;
-            let handles = max(handle, (p.y + 0.5) / 0.2);
-            var c = creature(min(bag, handles), colour);
-            let eye = eyes(p, vec2<f32>(0.25, 0.15), 0.1);
-            c = vec4<f32>(mix(c.rgb, vec3<f32>(0.1, 0.05, 0.15), eye), c.a);
-            result = c;
-        }
-        case SHAPE_CLOCK_HAND: {
+        case SHAPE_ARROW: {
             // A slender arrow pointing along +x.
             let shaft = max(abs(p.y) / 0.18, abs(p.x + 0.2) / 0.8);
             let head = (abs(p.y) * 2.2 + (p.x - 0.4)) / 0.6;

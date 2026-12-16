@@ -39,7 +39,7 @@ pub struct BulletSpawn {
     pub layer_change: Option<LayerChange>,
 }
 
-/// A scheduled move to another layer (e.g. a projectile that changes shore
+/// A scheduled move to another layer (e.g. a projectile that changes colour
 /// mid-flight).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerChange {

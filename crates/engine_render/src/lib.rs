@@ -2,7 +2,7 @@
 //!
 //! The wgpu renderer. It draws whatever it is handed — a playfield size and a
 //! list of sprite instances — and knows nothing about bullets, bosses or
-//! Istanbul (PLAN.md §13).
+//! any particular game.
 //!
 //! Frame composition (current subset of the planned pipeline):
 //!

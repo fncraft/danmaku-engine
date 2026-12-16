@@ -1,6 +1,6 @@
 [package]
 name = "danmaku"
-description = "Projectile storage, movement, emission and collision. Knows nothing about Istanbul."
+description = "Projectile storage, movement, emission and collision. Knows nothing about any particular game."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

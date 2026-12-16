@@ -2,7 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-/// One quad on the playfield (PLAN.md §13, "Instanced projectiles").
+/// One quad on the playfield, drawn instanced.
 /// 32 bytes, so 100 000 projectiles upload 3.2 MB per frame.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -39,18 +39,11 @@ pub enum Shape {
     Rosette = 6,
     /// Solid rectangle (interface gauges, text pixels).
     Rect = 7,
-    /// A cat's head with ears.
-    Cat = 8,
-    /// A tulip-shaped tea glass.
-    TeaGlass = 9,
-    /// A seagull's wings.
-    Seagull = 10,
-    /// A shopping bag with handles.
-    Bag = 11,
+    // 8 to 11 are unused.
     /// A fish-shaped ornament (projectile).
     Fish = 12,
-    /// A clock hand (player shot).
-    ClockHand = 13,
+    /// A slender arrow pointing along its rotation (player shots).
+    Arrow = 13,
     /// A frame of the sprite atlas, multiplied by the instance colour.
     Image = 14,
 }

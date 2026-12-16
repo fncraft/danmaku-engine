@@ -1,6 +1,6 @@
 // The playfield backdrop: a painted image when the application supplies one
 // (with a 20 % navy veil so projectiles stay readable), otherwise a simple
-// procedural night-time Bosphorus. Either can turn to marbled ink.
+// procedural night-time sea. Either can turn to marbled ink.
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -43,7 +43,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         colour = mix(painted, navy, 0.20);
     }
 
-    // Supernatural sequences turn the water into marbled paper (PLAN.md §13):
+    // Supernatural sequences turn the water into marbled paper:
     // domain-warped stripes in ink blue, ochre and rose.
     let k = globals.background_shift;
     if (k > 0.0) {

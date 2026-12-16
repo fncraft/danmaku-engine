@@ -9,7 +9,7 @@
 //! rows 9–10  descenders and cedillas (g p q y j, Ç Ş ç ş)
 //! ```
 //!
-//! Turkish letters (PLAN.md §17) are composed from a base glyph plus an
+//! Turkish letters are composed from a base glyph plus an
 //! accent, so İ/I and i/ı are distinct. Characters without a glyph render
 //! as `?`.
 //!
