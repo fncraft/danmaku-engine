@@ -4,66 +4,59 @@
 //! directly into engine Campaign JSON, standalone Pattern JSON, or idiomatic Lua.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type NodeId = u64;
 pub type EdgeId = u64;
 
-/// Which view filter tab is active on the diagram canvas.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum WorkspaceTab {
-    #[default]
-    All,
-    Patterns,
-    Stages,
+/// Focused view mode in Danmaku Studio.
+/// Instead of dumping 50+ nodes and spaghetti cross-wires on one screen, each
+/// Stage or Pattern gets its own crisp, readable diagram, while Setup & Cast
+/// gets a clean visual form with a live weapon-spread diagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EditorView {
+    /// Visual storyboard flow for a single Stage (no cross-stage spaghetti).
+    Stage(NodeId),
+    /// Visual bullet-choreography diagram for a single Pattern.
+    Pattern(NodeId),
+    /// Clean structured form for Game, Player, Weapons, Abilities, Reactions, Difficulties & Cast.
     Setup,
+    /// Optional bird's-eye overview of the whole campaign graph.
+    Overview,
 }
 
-impl WorkspaceTab {
-    pub const ALL: [Self; 4] = [Self::All, Self::Patterns, Self::Stages, Self::Setup];
+/// 1-click preset building blocks for Pattern authoring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttackPreset {
+    Spiral,
+    AimedFan,
+    CurvingRing,
+    SplittingBurst,
+    RainShower,
+    ExpandingSquare,
+    BossGlide,
+}
+
+impl AttackPreset {
+    pub const ALL: [Self; 7] = [
+        Self::Spiral,
+        Self::AimedFan,
+        Self::CurvingRing,
+        Self::SplittingBurst,
+        Self::RainShower,
+        Self::ExpandingSquare,
+        Self::BossGlide,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "Full Graph",
-            Self::Patterns => "Patterns",
-            Self::Stages => "Stages & Cast",
-            Self::Setup => "Game Setup",
-        }
-    }
-
-    pub fn includes(self, kind: &NodeKind) -> bool {
-        match self {
-            Self::All => true,
-            Self::Patterns => matches!(
-                kind,
-                NodeKind::Pattern(_)
-                    | NodeKind::Volley(_)
-                    | NodeKind::Transform(_)
-                    | NodeKind::Glide(_)
-            ),
-            Self::Stages => matches!(
-                kind,
-                NodeKind::Stage(_)
-                    | NodeKind::Wave(_)
-                    | NodeKind::Wait(_)
-                    | NodeKind::Clear
-                    | NodeKind::Dialogue(_)
-                    | NodeKind::Music(_)
-                    | NodeKind::Boss(_)
-                    | NodeKind::BossPhase(_)
-                    | NodeKind::StageEnd
-                    | NodeKind::Enemy(_)
-                    | NodeKind::Pattern(_)
-            ),
-            Self::Setup => matches!(
-                kind,
-                NodeKind::Game(_)
-                    | NodeKind::Player(_)
-                    | NodeKind::Weapon(_)
-                    | NodeKind::Ability(_)
-                    | NodeKind::Reaction(_)
-                    | NodeKind::Difficulty(_)
-            ),
+            Self::Spiral => "+ Spiral",
+            Self::AimedFan => "+ Aimed Fan",
+            Self::CurvingRing => "+ Curving Ring",
+            Self::SplittingBurst => "+ Splitting Burst",
+            Self::RainShower => "+ Rain",
+            Self::ExpandingSquare => "+ Square",
+            Self::BossGlide => "+ Boss Move",
         }
     }
 }
@@ -145,6 +138,10 @@ pub enum NodeCategory {
 pub struct GraphNode {
     pub id: NodeId,
     pub pos: [f32; 2],
+    /// Optional lead-in wait (in 120 Hz ticks) before a stage step runs,
+    /// avoiding extra standalone Wait boxes cluttering the storyboard.
+    #[serde(default)]
+    pub delay_before: u32,
     pub kind: NodeKind,
 }
 
@@ -1393,7 +1390,15 @@ impl DiagramProject {
     pub fn add_node(&mut self, pos: [f32; 2], kind: NodeKind) -> NodeId {
         let id = self.next_node_id;
         self.next_node_id += 1;
-        self.nodes.insert(id, GraphNode { id, pos, kind });
+        self.nodes.insert(
+            id,
+            GraphNode {
+                id,
+                pos,
+                delay_before: 0,
+                kind,
+            },
+        );
         id
     }
 
@@ -1527,6 +1532,9 @@ impl DiagramProject {
                     _ => {}
                 }
                 let new_id = self.add_node([node.pos[0] + 40.0, node.pos[1] + 40.0], kind);
+                if let Some(n) = self.nodes.get_mut(&new_id) {
+                    n.delay_before = node.delay_before;
+                }
                 map.insert(id, new_id);
                 created.push(new_id);
             }
@@ -1540,80 +1548,393 @@ impl DiagramProject {
         created
     }
 
-    /// Clean automatic columnar layout grouped by band: Setup, Patterns, Actors, Stages.
-    pub fn auto_layout(&mut self) {
-        let mut y_cursor = 40.0f32;
-
-        // Band 1: Setup
-        let setup_ids: Vec<NodeId> = self
+    pub fn stage_nodes_ordered(&self) -> Vec<NodeId> {
+        let mut stages: Vec<(u16, NodeId)> = self
             .nodes
             .values()
-            .filter(|n| n.category() == NodeCategory::Setup)
-            .map(|n| n.id)
+            .filter_map(|n| match &n.kind {
+                NodeKind::Stage(s) => Some((s.order, n.id)),
+                _ => None,
+            })
             .collect();
-        if !setup_ids.is_empty() {
-            let mut x = 40.0f32;
-            for id in setup_ids {
-                if let Some(n) = self.nodes.get_mut(&id) {
-                    n.pos = [x, y_cursor];
-                    x += 270.0;
-                }
-            }
-            y_cursor += 170.0;
-        }
+        stages.sort_by_key(|&(ord, id)| (ord, id));
+        stages.into_iter().map(|(_, id)| id).collect()
+    }
 
-        // Band 2: Patterns (each Pattern node lays out its chain horizontally)
-        let pattern_roots: Vec<NodeId> = self
-            .nodes
+    pub fn pattern_nodes_ordered(&self) -> Vec<NodeId> {
+        self.nodes
             .values()
             .filter(|n| matches!(n.kind, NodeKind::Pattern(_)))
             .map(|n| n.id)
-            .collect();
-        let mut placed = std::collections::BTreeSet::new();
-        for root in pattern_roots {
-            let mut x = 40.0f32;
-            let mut cur = Some(root);
-            let mut row_height = 150.0f32;
-            while let Some(id) = cur {
-                if !placed.insert(id) {
-                    break;
-                }
-                if let Some(n) = self.nodes.get_mut(&id) {
-                    n.pos = [x, y_cursor];
-                }
-                // Place attached Transform slightly below Volley
-                if let Some(&tr_id) = self.outgoing(id, 1).first()
-                    && matches!(self.nodes.get(&tr_id).map(|n| &n.kind), Some(NodeKind::Transform(_)))
-                    && placed.insert(tr_id)
-                {
-                    if let Some(tn) = self.nodes.get_mut(&tr_id) {
-                        tn.pos = [x + 30.0, y_cursor + 125.0];
-                    }
-                    row_height = 265.0;
-                }
-                cur = self.outgoing(id, 0).first().copied();
-                x += 280.0;
-            }
-            y_cursor += row_height;
-        }
+            .collect()
+    }
 
-        // Unattached pattern nodes
-        let loose_pat: Vec<NodeId> = self
+    pub fn nodes_in_pattern(&self, pattern_id: NodeId) -> BTreeSet<NodeId> {
+        let mut set = BTreeSet::new();
+        let mut cur = Some(pattern_id);
+        while let Some(id) = cur {
+            if !set.insert(id) {
+                break;
+            }
+            if let Some(&tr_id) = self.outgoing(id, 1).first()
+                && matches!(
+                    self.nodes.get(&tr_id).map(|n| &n.kind),
+                    Some(NodeKind::Transform(_))
+                )
+            {
+                set.insert(tr_id);
+            }
+            cur = self.outgoing(id, 0).first().copied();
+        }
+        set
+    }
+
+    pub fn nodes_in_stage(&self, stage_id: NodeId) -> BTreeSet<NodeId> {
+        let mut set = BTreeSet::new();
+        let mut cur = Some(stage_id);
+        while let Some(id) = cur {
+            if !set.insert(id) {
+                break;
+            }
+            if matches!(
+                self.nodes.get(&id).map(|n| &n.kind),
+                Some(NodeKind::Boss(_))
+            ) {
+                let mut p_cur = self.outgoing(id, 1).first().copied();
+                while let Some(pid) = p_cur {
+                    if !set.insert(pid) {
+                        break;
+                    }
+                    p_cur = self.outgoing(pid, 0).first().copied();
+                }
+            }
+            cur = self.outgoing(id, 0).first().copied();
+        }
+        set
+    }
+
+    pub fn pattern_tail(&self, pattern_id: NodeId) -> NodeId {
+        let mut tail = pattern_id;
+        let mut seen = BTreeSet::new();
+        seen.insert(tail);
+        while let Some(&next) = self.outgoing(tail, 0).first() {
+            if !seen.insert(next) {
+                break;
+            }
+            tail = next;
+        }
+        tail
+    }
+
+    pub fn stage_tail(&self, stage_id: NodeId) -> NodeId {
+        let mut tail = stage_id;
+        let mut seen = BTreeSet::new();
+        seen.insert(tail);
+        while let Some(&next) = self.outgoing(tail, 0).first() {
+            if !seen.insert(next) {
+                break;
+            }
+            tail = next;
+        }
+        tail
+    }
+
+    /// Append a 1-click attack preset onto the end of `pattern_id` and re-layout that pattern.
+    pub fn append_attack_preset(&mut self, pattern_id: NodeId, preset: AttackPreset) -> NodeId {
+        let tail = self.pattern_tail(pattern_id);
+        let tail_pos = self.nodes.get(&tail).map_or([40.0, 40.0], |n| n.pos);
+        let new_pos = [tail_pos[0] + 295.0, tail_pos[1]];
+        let new_id = match preset {
+            AttackPreset::Spiral => self.add_node(
+                new_pos,
+                NodeKind::Volley(VolleyData {
+                    shape: ShapeKind::Ring,
+                    count: 8,
+                    speed: 145,
+                    repeat: 20,
+                    turn: 11,
+                    wait: 8,
+                    sprite: 1,
+                    ..Default::default()
+                }),
+            ),
+            AttackPreset::AimedFan => self.add_node(
+                new_pos,
+                NodeKind::Volley(VolleyData {
+                    shape: ShapeKind::Fan,
+                    count: 7,
+                    spread: 60,
+                    aimed: true,
+                    angle: 0,
+                    speed: 220,
+                    wait: 55,
+                    sprite: 2,
+                    ..Default::default()
+                }),
+            ),
+            AttackPreset::CurvingRing => self.add_node(
+                new_pos,
+                NodeKind::Volley(VolleyData {
+                    shape: ShapeKind::Ring,
+                    count: 14,
+                    speed: 135,
+                    curve: 22,
+                    wait: 60,
+                    sprite: 0,
+                    ..Default::default()
+                }),
+            ),
+            AttackPreset::SplittingBurst => {
+                let vid = self.add_node(
+                    new_pos,
+                    NodeKind::Volley(VolleyData {
+                        shape: ShapeKind::Ring,
+                        count: 10,
+                        speed: 140,
+                        wait: 72,
+                        sprite: 0,
+                        ..Default::default()
+                    }),
+                );
+                let tid = self.add_node(
+                    [new_pos[0] + 25.0, new_pos[1] + 175.0],
+                    NodeKind::Transform(TransformData {
+                        after: 48,
+                        split: 3,
+                        then_spread: 50,
+                        then_speed: Some(195),
+                        then_aimed: false,
+                        then_turn: 0,
+                        then_sprite: Some(2),
+                    }),
+                );
+                self.connect_raw(vid, 1, tid, 0);
+                vid
+            }
+            AttackPreset::RainShower => self.add_node(
+                new_pos,
+                NodeKind::Volley(VolleyData {
+                    shape: ShapeKind::Rain,
+                    count: 5,
+                    speed: 150,
+                    acceleration: 40,
+                    repeat: 8,
+                    wait: 22,
+                    sprite: 1,
+                    ..Default::default()
+                }),
+            ),
+            AttackPreset::ExpandingSquare => self.add_node(
+                new_pos,
+                NodeKind::Volley(VolleyData {
+                    shape: ShapeKind::Square,
+                    count: 5,
+                    size: 46,
+                    speed: 115,
+                    curve: -14,
+                    wait: 65,
+                    sprite: 2,
+                    ..Default::default()
+                }),
+            ),
+            AttackPreset::BossGlide => self.add_node(new_pos, NodeKind::Glide(GlideData::default())),
+        };
+        self.connect_raw(tail, 0, new_id, 0);
+        self.layout_pattern(pattern_id, tail_pos[1]);
+        new_id
+    }
+
+    /// Append a new step before `StageEnd` (or at the tail) of `stage_id`.
+    pub fn append_stage_step(&mut self, stage_id: NodeId, kind: NodeKind) -> NodeId {
+        // If the stage currently ends with StageEnd, insert neatly right before it!
+        let tail = self.stage_tail(stage_id);
+        let stage_y = self.nodes.get(&stage_id).map_or(40.0, |n| n.pos[1]);
+        let new_id = self.add_node([40.0, stage_y], kind);
+        if matches!(self.nodes.get(&tail).map(|n| &n.kind), Some(NodeKind::StageEnd))
+            && let Some(&prev) = self.incoming(tail, 0).first()
+        {
+            self.connect_raw(prev, 0, new_id, 0);
+            if !matches!(self.nodes[&new_id].kind, NodeKind::StageEnd) {
+                self.connect_raw(new_id, 0, tail, 0);
+            }
+        } else if tail != new_id {
+            self.connect_raw(tail, 0, new_id, 0);
+        }
+        // If it's a Boss, automatically attach one starter Phase so it compiles right away!
+        if matches!(self.nodes[&new_id].kind, NodeKind::Boss(_)) {
+            let first_pat = self
+                .nodes
+                .values()
+                .find_map(|n| match &n.kind {
+                    NodeKind::Pattern(p) => Some((n.id, p.name.clone())),
+                    _ => None,
+                });
+            let mut ph = BossPhaseData::default();
+            if let Some((_, pname)) = &first_pat {
+                ph.fallback_pattern = pname.clone();
+            }
+            let pid = self.add_node([40.0, stage_y + 180.0], NodeKind::BossPhase(ph));
+            self.connect_raw(new_id, 1, pid, 0);
+            if let Some((pat_id, _)) = first_pat {
+                self.connect_raw(pat_id, 1, pid, 1);
+            }
+        }
+        self.layout_stage(stage_id, stage_y);
+        new_id
+    }
+
+    /// Replace all Weapon nodes with a clean symmetric N-way spread (matching Lua `weapon { shots = N, spread = S, focus_spread = F }`).
+    pub fn replace_weapons_with_spread(
+        &mut self,
+        shots: u8,
+        spread_deg: i16,
+        focus_spread_deg: i16,
+        gap: i16,
+        speed: u16,
+    ) {
+        let old: Vec<NodeId> = self
             .nodes
             .values()
-            .filter(|n| n.category() == NodeCategory::Pattern && !placed.contains(&n.id))
+            .filter(|n| matches!(n.kind, NodeKind::Weapon(_)))
             .map(|n| n.id)
             .collect();
-        if !loose_pat.is_empty() {
-            let mut x = 40.0f32;
-            for id in loose_pat {
-                placed.insert(id);
-                if let Some(n) = self.nodes.get_mut(&id) {
-                    n.pos = [x, y_cursor];
-                }
-                x += 270.0;
+        for id in old {
+            self.remove_node(id);
+        }
+        let game_id = self
+            .nodes
+            .values()
+            .find(|n| matches!(n.kind, NodeKind::Game(_)))
+            .map(|n| n.id);
+        let n = shots.clamp(1, 16) as i32;
+        for i in 0..n {
+            let frac = if n > 1 {
+                i as f32 / (n - 1) as f32 - 0.5
+            } else {
+                0.0
+            };
+            let offset_idx = i as f32 - (n - 1) as f32 * 0.5;
+            let w = WeaponData {
+                x: (offset_idx * gap as f32).round() as i16,
+                y: -12,
+                angle: (frac * spread_deg as f32).round() as i16,
+                focus_x: (offset_idx * gap as f32 * 0.5).round() as i16,
+                focus_angle: (frac * focus_spread_deg as f32).round() as i16,
+                speed,
+                radius: 6,
+                option: false,
+                focused_only: None,
+                items: 0,
+            };
+            let id = self.add_node([320.0 + i as f32 * 240.0, 40.0], NodeKind::Weapon(w));
+            if let Some(g) = game_id {
+                self.connect_raw(g, 0, id, 0);
             }
-            y_cursor += 150.0;
+        }
+    }
+
+    /// Clean horizontal layout for a single Pattern starting at `y_start`. Returns height used.
+    pub fn layout_pattern(&mut self, root: NodeId, y_start: f32) -> f32 {
+        let mut x = 40.0f32;
+        let mut cur = Some(root);
+        let mut placed = BTreeSet::new();
+        let mut row_height = 195.0f32;
+        while let Some(id) = cur {
+            if !placed.insert(id) {
+                break;
+            }
+            if let Some(n) = self.nodes.get_mut(&id) {
+                n.pos = [x, y_start];
+            }
+            if let Some(&tr_id) = self.outgoing(id, 1).first()
+                && matches!(
+                    self.nodes.get(&tr_id).map(|n| &n.kind),
+                    Some(NodeKind::Transform(_))
+                )
+                && placed.insert(tr_id)
+            {
+                if let Some(tn) = self.nodes.get_mut(&tr_id) {
+                    tn.pos = [x + 16.0, y_start + 178.0];
+                }
+                row_height = 340.0;
+            }
+            cur = self.outgoing(id, 0).first().copied();
+            x += 295.0;
+        }
+        row_height
+    }
+
+    /// Clean wrapped 4-cards-per-row storyboard layout for a single Stage starting at `y_start`.
+    /// Keeps every card crisp and readable at ~100% zoom instead of stretching into a 16-card ribbon!
+    pub fn layout_stage(&mut self, root: NodeId, y_start: f32) -> f32 {
+        const MAX_COLS: usize = 4;
+        const COL_W: f32 = 295.0;
+        const ROW_H: f32 = 185.0;
+
+        let mut placed = BTreeSet::new();
+        let mut cur = Some(root);
+        let mut col = 0usize;
+        let mut row_y = y_start;
+        let mut cur_row_h = ROW_H;
+
+        while let Some(id) = cur {
+            if !placed.insert(id) {
+                break;
+            }
+            let is_boss = matches!(
+                self.nodes.get(&id).map(|n| &n.kind),
+                Some(NodeKind::Boss(_))
+            );
+            // If Boss has phases and we're at the end of a row, wrap so phases stay tidy underneath
+            if col >= MAX_COLS || (is_boss && col >= 3) {
+                row_y += cur_row_h;
+                col = 0;
+                cur_row_h = ROW_H;
+            }
+            let x = 40.0 + col as f32 * COL_W;
+            if let Some(n) = self.nodes.get_mut(&id) {
+                n.pos = [x, row_y];
+            }
+            if is_boss {
+                let mut p_cur = self.outgoing(id, 1).first().copied();
+                let mut px = x;
+                while let Some(pid) = p_cur {
+                    if !placed.insert(pid) {
+                        break;
+                    }
+                    if let Some(pn) = self.nodes.get_mut(&pid) {
+                        pn.pos = [px, row_y + 158.0];
+                    }
+                    px += COL_W;
+                    cur_row_h = cur_row_h.max(330.0);
+                    p_cur = self.outgoing(pid, 0).first().copied();
+                }
+            }
+            cur = self.outgoing(id, 0).first().copied();
+            col += 1;
+        }
+        (row_y + cur_row_h) - y_start + 30.0
+    }
+
+    /// Clean automatic wrapped layout for the whole project.
+    pub fn auto_layout(&mut self) {
+        let mut y_cursor = 40.0f32;
+        let mut placed = BTreeSet::new();
+
+        // Band 1: Stages (wrapped 4-per-row storyboards — most important!)
+        for stage_id in self.stage_nodes_ordered() {
+            let ids = self.nodes_in_stage(stage_id);
+            let h = self.layout_stage(stage_id, y_cursor);
+            placed.extend(ids);
+            y_cursor += h + 20.0;
+        }
+
+        // Band 2: Patterns
+        for pat_id in self.pattern_nodes_ordered() {
+            let ids = self.nodes_in_pattern(pat_id);
+            let h = self.layout_pattern(pat_id, y_cursor);
+            placed.extend(ids);
+            y_cursor += h;
         }
 
         // Band 3: Enemies
@@ -1624,74 +1945,43 @@ impl DiagramProject {
             .map(|n| n.id)
             .collect();
         if !enemies.is_empty() {
-            let mut x = 40.0f32;
-            for id in enemies {
+            for (i, id) in enemies.into_iter().enumerate() {
                 placed.insert(id);
                 if let Some(n) = self.nodes.get_mut(&id) {
-                    n.pos = [x, y_cursor];
+                    n.pos = [40.0 + (i % 5) as f32 * 280.0, y_cursor + (i / 5) as f32 * 145.0];
                 }
-                x += 270.0;
             }
-            y_cursor += 160.0;
+            y_cursor += 170.0;
         }
 
-        // Band 4: Stages (each Stage lays out its StageFlow chain horizontally, Boss phases underneath)
-        let mut stages: Vec<(u16, NodeId)> = self
+        // Band 4: Setup (4 per row)
+        let setup_ids: Vec<NodeId> = self
             .nodes
             .values()
-            .filter_map(|n| match &n.kind {
-                NodeKind::Stage(s) => Some((s.order, n.id)),
-                _ => None,
-            })
+            .filter(|n| n.category() == NodeCategory::Setup)
+            .map(|n| n.id)
             .collect();
-        stages.sort_by_key(|&(ord, id)| (ord, id));
-
-        for (_, root) in stages {
-            let mut x = 40.0f32;
-            let mut cur = Some(root);
-            let mut row_h = 160.0f32;
-            while let Some(id) = cur {
-                if !placed.insert(id) {
-                    break;
-                }
+        if !setup_ids.is_empty() {
+            let rows = setup_ids.len().div_ceil(4);
+            for (i, id) in setup_ids.into_iter().enumerate() {
+                placed.insert(id);
                 if let Some(n) = self.nodes.get_mut(&id) {
-                    n.pos = [x, y_cursor];
+                    n.pos = [40.0 + (i % 4) as f32 * 280.0, y_cursor + (i / 4) as f32 * 135.0];
                 }
-                if matches!(self.nodes.get(&id).map(|n| &n.kind), Some(NodeKind::Boss(_))) {
-                    let mut p_cur = self.outgoing(id, 1).first().copied();
-                    let mut px = x;
-                    while let Some(pid) = p_cur {
-                        if !placed.insert(pid) {
-                            break;
-                        }
-                        if let Some(pn) = self.nodes.get_mut(&pid) {
-                            pn.pos = [px, y_cursor + 145.0];
-                        }
-                        px += 275.0;
-                        row_h = 290.0;
-                        p_cur = self.outgoing(pid, 0).first().copied();
-                    }
-                }
-                cur = self.outgoing(id, 0).first().copied();
-                x += 275.0;
             }
-            y_cursor += row_h;
+            y_cursor += rows as f32 * 145.0;
         }
 
-        // Any remaining unplaced nodes
+        // Any remaining loose nodes
         let remaining: Vec<NodeId> = self
             .nodes
             .keys()
             .copied()
             .filter(|id| !placed.contains(id))
             .collect();
-        if !remaining.is_empty() {
-            let mut x = 40.0f32;
-            for id in remaining {
-                if let Some(n) = self.nodes.get_mut(&id) {
-                    n.pos = [x, y_cursor];
-                }
-                x += 270.0;
+        for (i, id) in remaining.into_iter().enumerate() {
+            if let Some(n) = self.nodes.get_mut(&id) {
+                n.pos = [40.0 + (i % 4) as f32 * 280.0, y_cursor + (i / 4) as f32 * 150.0];
             }
         }
     }
@@ -1913,7 +2203,7 @@ impl DiagramProject {
         p.connect_raw(phase1, 0, phase2, 0);
         p.connect_raw(pat_pinwheel, 1, phase1, 1);
         p.connect_raw(pat_echo, 1, phase2, 1);
-
+        p.auto_layout();
         p
     }
 
@@ -2016,6 +2306,7 @@ impl DiagramProject {
         p.connect_raw(boss, 0, end, 0);
         p.connect_raw(boss, 1, phase, 0);
         p.connect_raw(pat, 1, phase, 1);
+        p.auto_layout();
         p
     }
 }

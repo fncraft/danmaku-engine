@@ -10,6 +10,7 @@ pub struct InspectorAction {
     pub mutated: bool,
     pub push_undo: bool,
     pub isolate_pattern: Option<NodeId>,
+    pub jump_to_pattern: Option<NodeId>,
     pub export_pattern_json: Option<NodeId>,
     pub spawn_and_wire: Option<(PinRef, NodeKind, [f32; 2])>,
     pub select_node: Option<NodeId>,
@@ -169,28 +170,38 @@ pub fn show_inspector(
     });
     let has_transform_child = !project.outgoing(nid, 1).is_empty();
     let has_next_flow = !project.outgoing(nid, 0).is_empty();
-    let all_pattern_names: Vec<String> = project
+    let all_patterns: Vec<(NodeId, String)> = project
         .nodes
         .values()
         .filter_map(|n| match &n.kind {
-            NodeKind::Pattern(p) => Some(p.name.clone()),
+            NodeKind::Pattern(p) => Some((n.id, p.name.clone())),
             _ => None,
         })
         .collect();
-    let all_enemy_names: Vec<String> = project
+    let all_enemies: Vec<(Option<NodeId>, String)> = project
         .nodes
         .values()
         .filter_map(|n| match &n.kind {
-            NodeKind::Enemy(e) => Some(e.name.clone()),
+            NodeKind::Enemy(e) => Some((Some(n.id), e.name.clone())),
             _ => None,
         })
-        .chain(["drone".into(), "warden".into()])
+        .chain([(None, "drone".into()), (None, "warden".into())])
         .collect();
 
+    let mut rewire_pin: Option<(Option<NodeId>, u8, u8)> = None; // (new_src_node, src_slot, dst_slot)
     let Some(node) = project.nodes.get_mut(&nid) else {
         return action;
     };
     let node_pos = node.pos;
+    let is_stage_step = matches!(
+        node.kind,
+        NodeKind::Wave(_)
+            | NodeKind::Clear
+            | NodeKind::Dialogue(_)
+            | NodeKind::Music(_)
+            | NodeKind::Boss(_)
+            | NodeKind::StageEnd
+    );
 
     ui.heading(node.title());
     if let Some(err) = report.node_errors.get(&nid) {
@@ -203,6 +214,14 @@ pub fn show_inspector(
     let mut changed = false;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
+        if is_stage_step {
+            ui.horizontal(|ui| {
+                ui.label("Wait Before:");
+                changed |= ui.add(DragValue::new(&mut node.delay_before).range(0..=3600)).changed();
+                ui.weak(ticks_label(node.delay_before));
+            });
+            ui.add_space(4.0);
+        }
         match &mut node.kind {
             NodeKind::Game(g) => {
                 egui::Grid::new("game_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -713,25 +732,30 @@ pub fn show_inspector(
                     changed |= ui.add(DragValue::new(&mut e.drops).range(0..=64)).changed();
                     ui.end_row();
                     ui.label("Default Pattern");
-                    if let Some((pid, pname)) = &wired_pattern_slot0 {
-                        if ui.button(format!("🔗 {pname}")).clicked() {
-                            action.select_node = Some(*pid);
-                        }
-                    } else {
+                    ui.horizontal(|ui| {
+                        let cur_pat = wired_pattern_slot0
+                            .as_ref()
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| e.fallback_pattern.clone());
                         ComboBox::from_id_salt("enemy_pat_fb")
-                            .selected_text(if e.fallback_pattern.is_empty() {
-                                "(none)"
-                            } else {
-                                &e.fallback_pattern
-                            })
+                            .width(120.0)
+                            .selected_text(if cur_pat.is_empty() { "(none)" } else { &cur_pat })
                             .show_ui(ui, |ui| {
-                                for pn in &all_pattern_names {
-                                    changed |= ui
-                                        .selectable_value(&mut e.fallback_pattern, pn.clone(), pn)
-                                        .changed();
+                                for (pid, pn) in &all_patterns {
+                                    if ui.selectable_label(&cur_pat == pn, pn).clicked() {
+                                        e.fallback_pattern = pn.clone();
+                                        rewire_pin = Some((Some(*pid), 1, 0));
+                                        changed = true;
+                                    }
                                 }
                             });
-                    }
+                        if let Some((pid, _)) = wired_pattern_slot0.as_ref().or_else(|| {
+                            all_patterns.iter().find(|(_, n)| n == &e.fallback_pattern)
+                        }) && ui.small_button("↗").on_hover_text("Edit Pattern").clicked()
+                        {
+                            action.jump_to_pattern = Some(*pid);
+                        }
+                    });
                     ui.end_row();
                 });
             }
@@ -753,51 +777,56 @@ pub fn show_inspector(
             NodeKind::Wave(w) => {
                 egui::Grid::new("wave_grid").num_columns(2).spacing([8.0, 5.0]).show(ui, |ui| {
                     ui.label("Enemy");
-                    if let Some((eid, ename)) = &wired_enemy_slot1 {
-                        if ui.button(format!("🔗 {ename}")).clicked() {
-                            action.select_node = Some(*eid);
-                        }
-                    } else {
-                        ComboBox::from_id_salt("wave_enemy_fb")
-                            .selected_text(&w.fallback_enemy)
-                            .show_ui(ui, |ui| {
-                                for en in &all_enemy_names {
-                                    changed |= ui
-                                        .selectable_value(&mut w.fallback_enemy, en.clone(), en)
-                                        .changed();
+                    let cur_enemy = wired_enemy_slot1
+                        .as_ref()
+                        .map(|(_, n)| n.clone())
+                        .unwrap_or_else(|| w.fallback_enemy.clone());
+                    ComboBox::from_id_salt("wave_enemy_fb")
+                        .selected_text(&cur_enemy)
+                        .show_ui(ui, |ui| {
+                            for (eid, en) in &all_enemies {
+                                if ui.selectable_label(&cur_enemy == en, en).clicked() {
+                                    w.fallback_enemy = en.clone();
+                                    rewire_pin = Some((*eid, 0, 1));
+                                    changed = true;
                                 }
-                            });
-                    }
+                            }
+                        });
                     ui.end_row();
 
                     ui.label("Pattern Override");
-                    if let Some((pid, pname)) = &wired_pattern_slot2 {
-                        if ui.button(format!("🔗 {pname}")).clicked() {
-                            action.select_node = Some(*pid);
-                        }
-                    } else {
-                        let cur = w.fallback_pattern.as_deref().unwrap_or("(enemy default)");
+                    ui.horizontal(|ui| {
+                        let cur = wired_pattern_slot2
+                            .as_ref()
+                            .map(|(_, n)| n.clone())
+                            .or_else(|| w.fallback_pattern.clone())
+                            .unwrap_or_else(|| "(enemy default)".into());
                         ComboBox::from_id_salt("wave_pat_fb")
-                            .selected_text(cur)
+                            .width(120.0)
+                            .selected_text(&cur)
                             .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(w.fallback_pattern.is_none(), "(enemy default)")
-                                    .clicked()
-                                {
+                                if ui.selectable_label(cur == "(enemy default)", "(enemy default)").clicked() {
                                     w.fallback_pattern = None;
+                                    rewire_pin = Some((None, 1, 2));
                                     changed = true;
                                 }
-                                for pn in &all_pattern_names {
-                                    if ui
-                                        .selectable_label(w.fallback_pattern.as_deref() == Some(pn.as_str()), pn)
-                                        .clicked()
-                                    {
+                                for (pid, pn) in &all_patterns {
+                                    if ui.selectable_label(&cur == pn, pn).clicked() {
                                         w.fallback_pattern = Some(pn.clone());
+                                        rewire_pin = Some((Some(*pid), 1, 2));
                                         changed = true;
                                     }
                                 }
                             });
-                    }
+                        if let Some((pid, _)) = wired_pattern_slot2.as_ref().or_else(|| {
+                            w.fallback_pattern
+                                .as_deref()
+                                .and_then(|pn| all_patterns.iter().find(|(_, n)| n == pn))
+                        }) && ui.small_button("↗").on_hover_text("Edit Pattern").clicked()
+                        {
+                            action.jump_to_pattern = Some(*pid);
+                        }
+                    });
                     ui.end_row();
 
                     ui.label("Formation");
@@ -973,25 +1002,30 @@ pub fn show_inspector(
                     }
                     ui.end_row();
                     ui.label("Pattern");
-                    if let Some((pid, pname)) = &wired_pattern_slot1 {
-                        if ui.button(format!("🔗 {pname}")).clicked() {
-                            action.select_node = Some(*pid);
-                        }
-                    } else {
+                    ui.horizontal(|ui| {
+                        let cur_pat = wired_pattern_slot1
+                            .as_ref()
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| ph.fallback_pattern.clone());
                         ComboBox::from_id_salt("phase_pat_fb")
-                            .selected_text(if ph.fallback_pattern.is_empty() {
-                                "(wire a Pattern)"
-                            } else {
-                                &ph.fallback_pattern
-                            })
+                            .width(120.0)
+                            .selected_text(if cur_pat.is_empty() { "(select pattern)" } else { &cur_pat })
                             .show_ui(ui, |ui| {
-                                for pn in &all_pattern_names {
-                                    changed |= ui
-                                        .selectable_value(&mut ph.fallback_pattern, pn.clone(), pn)
-                                        .changed();
+                                for (pid, pn) in &all_patterns {
+                                    if ui.selectable_label(&cur_pat == pn, pn).clicked() {
+                                        ph.fallback_pattern = pn.clone();
+                                        rewire_pin = Some((Some(*pid), 1, 1));
+                                        changed = true;
+                                    }
                                 }
                             });
-                    }
+                        if let Some((pid, _)) = wired_pattern_slot1.as_ref().or_else(|| {
+                            all_patterns.iter().find(|(_, n)| n == &ph.fallback_pattern)
+                        }) && ui.small_button("↗").on_hover_text("Edit Pattern").clicked()
+                        {
+                            action.jump_to_pattern = Some(*pid);
+                        }
+                    });
                     ui.end_row();
                     ui.label("Health");
                     changed |= ui.add(DragValue::new(&mut ph.health).range(10..=50000)).changed();
@@ -1058,6 +1092,15 @@ pub fn show_inspector(
             }
         }
     });
+
+    if let Some((src_opt, src_slot, dst_slot)) = rewire_pin {
+        project
+            .edges
+            .retain(|e| !(e.to_node == nid && e.to_slot == dst_slot));
+        if let Some(src_id) = src_opt {
+            project.connect_raw(src_id, src_slot, nid, dst_slot);
+        }
+    }
 
     if changed {
         action.mutated = true;

@@ -715,6 +715,13 @@ pub fn compile_project(project: &DiagramProject) -> CompileReport {
             let Some(node) = project.nodes.get(&step_id) else {
                 break;
             };
+            if node.delay_before > 0 {
+                cmds_with_at.push(json!({
+                    "at": format!("node:{step_id}"),
+                    "op": "wait",
+                    "ticks": node.delay_before,
+                }));
+            }
             match &node.kind {
                 NodeKind::Wait(w) => {
                     cmds_with_at.push(json!({
@@ -1290,7 +1297,11 @@ pub fn export_lua(project: &DiagramProject) -> String {
             if !visited.insert(step_id) {
                 break;
             }
-            match &project.nodes[&step_id].kind {
+            let node = &project.nodes[&step_id];
+            if node.delay_before > 0 {
+                out.push_str(&format!("    wait_ticks({})\n", node.delay_before));
+            }
+            match &node.kind {
                 NodeKind::Wait(w) => {
                     out.push_str(&format!("    wait_ticks({})\n", w.ticks));
                 }
@@ -1565,6 +1576,7 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
     let mut cur_stage_tail: Option<NodeId> = None;
     let mut cur_boss_phase_tail: Option<(NodeId, bool)> = None; // (node, is_boss_root)
     let mut pending_dialogue: Option<NodeId> = None;
+    let mut pending_wait: u32 = 0;
     let mut stage_order = 0u16;
 
     // Helper: collapse consecutive identical rotating ring shots (like Lua `for i = 0, 29`)?
@@ -1764,6 +1776,7 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
                 cur_pat_tail = Some(gid);
             }
             "stage" => {
+                pending_wait = 0;
                 stage_order += 1;
                 let id = p.add_node(
                     [0.0, 0.0],
@@ -1776,17 +1789,16 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
                 cur_stage_tail = Some(id);
             }
             "wait" => {
-                let id = p.add_node(
-                    [0.0, 0.0],
-                    NodeKind::Wait(WaitData {
-                        ticks: obj.get("ticks").and_then(Value::as_u64).unwrap_or(60) as u32,
-                    }),
-                );
-                if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
-                cur_stage_tail = Some(id);
+                // Fold waits directly onto the next stage step (or into a Row wave's stagger gap)
+                // instead of spawning redundant Wait boxes everywhere!
+                let ticks = obj.get("ticks").and_then(Value::as_u64).unwrap_or(60) as u32;
+                pending_wait = pending_wait.saturating_add(ticks);
             }
             "clear" => {
                 let id = p.add_node([0.0, 0.0], NodeKind::Clear);
+                if let Some(n) = p.nodes.get_mut(&id) {
+                    n.delay_before = std::mem::take(&mut pending_wait);
+                }
                 if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
                 cur_stage_tail = Some(id);
             }
@@ -1797,6 +1809,9 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
                         file: obj.get("file").and_then(Value::as_str).map(str::to_owned),
                     }),
                 );
+                if let Some(n) = p.nodes.get_mut(&id) {
+                    n.delay_before = std::mem::take(&mut pending_wait);
+                }
                 if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
                 cur_stage_tail = Some(id);
             }
@@ -1811,12 +1826,15 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
                     portrait: obj.get("portrait").and_then(Value::as_str).unwrap_or("").into(),
                     speed: obj.get("speed").and_then(Value::as_u64).unwrap_or(30) as u16,
                 };
-                if let Some(did) = pending_dialogue {
+                if let Some(did) = pending_dialogue && pending_wait == 0 {
                     if let Some(NodeKind::Dialogue(d)) = p.nodes.get_mut(&did).map(|n| &mut n.kind) {
                         d.lines.push(line);
                     }
                 } else {
                     let id = p.add_node([0.0, 0.0], NodeKind::Dialogue(DialogueData { lines: vec![line] }));
+                    if let Some(n) = p.nodes.get_mut(&id) {
+                        n.delay_before = std::mem::take(&mut pending_wait);
+                    }
                     if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
                     cur_stage_tail = Some(id);
                     pending_dialogue = Some(id);
@@ -1827,33 +1845,80 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
                 let pat = obj.get("pattern").and_then(Value::as_str).map(str::to_owned);
                 let x = obj.get("x").and_then(Value::as_i64).unwrap_or(360) as i16;
                 let y = obj.get("y").and_then(Value::as_i64).unwrap_or(-20) as i16;
-                let id = p.add_node(
-                    [0.0, 0.0],
-                    NodeKind::Wave(WaveData {
-                        fallback_enemy: kind.clone(),
-                        fallback_pattern: pat.clone(),
-                        formation: FormationKind::Single,
-                        formation_count: 1,
-                        formation_every: 0,
-                        x,
-                        y,
-                        to_x: obj.get("to_x").and_then(Value::as_i64).unwrap_or(x as i64) as i16,
-                        to_y: obj.get("to_y").and_then(Value::as_i64).unwrap_or(y as i64) as i16,
-                        travel: obj.get("travel").and_then(Value::as_u64).unwrap_or(90) as u16,
-                        hold: obj.get("hold").and_then(Value::as_u64).unwrap_or(180) as u16,
-                        vx: obj.get("vx").and_then(Value::as_i64).unwrap_or(0) as i16,
-                        vy: obj.get("vy").and_then(Value::as_i64).unwrap_or(-120) as i16,
-                        fire_delay: obj.get("fire_delay").and_then(Value::as_u64).unwrap_or(60) as u16,
-                    }),
-                );
-                if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
-                if let Some(&eid) = enemy_ids.get(&kind) { p.connect_raw(eid, 0, id, 1); }
-                if let Some(pn) = pat.as_deref()
-                    && let Some(&pid) = pattern_ids.get(pn)
+                let to_x = obj.get("to_x").and_then(Value::as_i64).unwrap_or(x as i64) as i16;
+                let to_y = obj.get("to_y").and_then(Value::as_i64).unwrap_or(y as i64) as i16;
+                let travel = obj.get("travel").and_then(Value::as_u64).unwrap_or(90) as u16;
+                let hold = obj.get("hold").and_then(Value::as_u64).unwrap_or(180) as u16;
+                let vx = obj.get("vx").and_then(Value::as_i64).unwrap_or(0) as i16;
+                let vy = obj.get("vy").and_then(Value::as_i64).unwrap_or(-120) as i16;
+                let fire_delay = obj.get("fire_delay").and_then(Value::as_u64).unwrap_or(60) as u16;
+
+                // Smart folding: collapse consecutive identical-enemy rows (like `row("moth", { count = 5 })`
+                // or `for i = 1, 4 do wave("lantern", ...) wait(0.35) end`) into ONE clean Row formation card!
+                let folded_wave = if x == to_x
+                    && pending_wait <= 150
+                    && let Some(prev_id) = cur_stage_tail
+                    && let Some(prev_node) = p.nodes.get_mut(&prev_id)
+                    && let NodeKind::Wave(pw) = &mut prev_node.kind
+                    && pw.fallback_enemy == kind
+                    && pw.fallback_pattern == pat
+                    && pw.y == y
+                    && pw.to_y == to_y
+                    && pw.travel == travel
+                    && pw.hold == hold
+                    && pw.vx == vx
+                    && pw.vy == vy
+                    && pw.fire_delay == fire_delay
+                    && pw.formation_count < 16
+                    && (pw.formation == FormationKind::Single
+                        || (pw.formation == FormationKind::Row
+                            && u32::from(pw.formation_every) == pending_wait))
                 {
-                    p.connect_raw(pid, 1, id, 2);
+                    if pw.formation == FormationKind::Single {
+                        pw.formation = FormationKind::Row;
+                        pw.formation_count = 2;
+                        pw.formation_every = pending_wait as u16;
+                    } else {
+                        pw.formation_count += 1;
+                    }
+                    pending_wait = 0;
+                    true
+                } else {
+                    false
+                };
+
+                if !folded_wave {
+                    let id = p.add_node(
+                        [0.0, 0.0],
+                        NodeKind::Wave(WaveData {
+                            fallback_enemy: kind.clone(),
+                            fallback_pattern: pat.clone(),
+                            formation: FormationKind::Single,
+                            formation_count: 1,
+                            formation_every: 0,
+                            x,
+                            y,
+                            to_x,
+                            to_y,
+                            travel,
+                            hold,
+                            vx,
+                            vy,
+                            fire_delay,
+                        }),
+                    );
+                    if let Some(n) = p.nodes.get_mut(&id) {
+                        n.delay_before = std::mem::take(&mut pending_wait);
+                    }
+                    if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
+                    if let Some(&eid) = enemy_ids.get(&kind) { p.connect_raw(eid, 0, id, 1); }
+                    if let Some(pn) = pat.as_deref()
+                        && let Some(&pid) = pattern_ids.get(pn)
+                    {
+                        p.connect_raw(pid, 1, id, 2);
+                    }
+                    cur_stage_tail = Some(id);
                 }
-                cur_stage_tail = Some(id);
             }
             "boss" => {
                 let id = p.add_node(
@@ -1866,6 +1931,9 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
                         radius: obj.get("radius").and_then(Value::as_u64).unwrap_or(32) as u8,
                     }),
                 );
+                if let Some(n) = p.nodes.get_mut(&id) {
+                    n.delay_before = std::mem::take(&mut pending_wait);
+                }
                 if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
                 cur_stage_tail = Some(id);
                 cur_boss_phase_tail = Some((id, true));
@@ -1905,6 +1973,9 @@ pub fn import_campaign_json(source: &str) -> Result<DiagramProject> {
             }
             "end" => {
                 let id = p.add_node([0.0, 0.0], NodeKind::StageEnd);
+                if let Some(n) = p.nodes.get_mut(&id) {
+                    n.delay_before = std::mem::take(&mut pending_wait);
+                }
                 if let Some(prev) = cur_stage_tail { p.connect_raw(prev, 0, id, 0); }
                 cur_stage_tail = None;
             }

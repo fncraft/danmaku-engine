@@ -4,7 +4,7 @@ use danmaku_editor::compile::{
     BUILTIN_ENEMIES, base_pattern_library, compile_project, export_pattern_json,
     import_campaign_json, import_pattern_json,
 };
-use danmaku_editor::model::{DiagramProject, NodeKind};
+use danmaku_editor::model::{AttackPreset, DiagramProject, NodeKind};
 use danmaku_editor::sim::{LiveSim, PreviewMode, start_campaign_run};
 use std::path::Path;
 
@@ -179,4 +179,75 @@ fn diagram_project_json_roundtrip() {
     let json = serde_json::to_string_pretty(&original).unwrap();
     let decoded: DiagramProject = serde_json::from_str(&json).unwrap();
     assert_eq!(original, decoded);
+}
+
+#[test]
+fn easy_mode_imports_compactly_with_folded_rows_and_waits() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let easy_lua = workspace.join("games/easy-mode/main.lua");
+    let json = export_file(&easy_lua).expect("export easy-mode/main.lua");
+    let proj = import_campaign_json(&json).expect("import easy-mode");
+    let rep = compile_project(&proj);
+    assert!(
+        rep.is_ok(),
+        "imported easy-mode failed: {:?} {:?}",
+        rep.node_errors,
+        rep.global_errors
+    );
+
+    // Zero standalone Wait boxes (folded into inline `delay_before` badges!)
+    let wait_nodes = proj
+        .nodes
+        .values()
+        .filter(|n| matches!(n.kind, NodeKind::Wait(_)))
+        .count();
+    assert_eq!(wait_nodes, 0, "waits should fold onto stage cards");
+
+    // Both stages should be compact storyboards (<= 13 cards including Boss phases)
+    let stages = proj.stage_nodes_ordered();
+    assert_eq!(stages.len(), 2);
+    for sid in stages {
+        let count = proj.nodes_in_stage(sid).len();
+        assert!(
+            count <= 13,
+            "expected compact folded stage storyboard (<= 13 cards), got {count}"
+        );
+    }
+
+    // Every pattern diagram should be tiny (<= 4 cards)
+    for pid in proj.pattern_nodes_ordered() {
+        let count = proj.nodes_in_pattern(pid).len();
+        assert!(
+            count <= 4,
+            "expected compact pattern diagram (<= 4 cards), got {count}"
+        );
+    }
+
+    // Re-exported Lua must validate cleanly in the real Lua 5.4 VM
+    let re_json = export_lua("main.lua", &rep.lua_source).expect("easy-mode Lua round-trip");
+    let c = Campaign::with_libraries(&re_json, base_pattern_library, BUILTIN_ENEMIES, Layer(1))
+        .expect("re-exported easy-mode compiles");
+    assert_eq!(c.stages.len(), 2);
+}
+
+#[test]
+fn attack_presets_and_weapon_spread_compile_cleanly() {
+    let mut proj = DiagramProject::pattern_sandbox();
+    proj.replace_weapons_with_spread(5, 44, 6, 8, 1600);
+    let pat = proj.pattern_nodes_ordered()[0];
+    for preset in AttackPreset::ALL {
+        proj.append_attack_preset(pat, preset);
+    }
+    let rep = compile_project(&proj);
+    assert!(
+        rep.is_ok(),
+        "presets + weapon spread failed: {:?} {:?}",
+        rep.node_errors,
+        rep.global_errors
+    );
+    export_lua("main.lua", &rep.lua_source).expect("presets export valid Lua");
 }
