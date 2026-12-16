@@ -1,0 +1,13 @@
+[package]
+name = "engine_audio"
+description = "Music playback (kira), crossfades, and an offline mixer for recordings. Knows nothing about gameplay."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kira.workspace = true
+lewton.workspace = true
+log.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "engine_render"
+description = "GPU resources, render passes and instanced sprite drawing. Knows nothing about gameplay."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+bytemuck.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+# In the browser: WebGPU where available, WebGL2 otherwise.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgl"] }
+
+[dev-dependencies]
+# Validates WGSL in unit tests without needing a GPU.
+naga = { version = "31", features = ["wgsl-in"] }

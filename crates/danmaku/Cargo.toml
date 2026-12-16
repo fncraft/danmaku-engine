@@ -1,0 +1,10 @@
+[package]
+name = "danmaku"
+description = "Projectile storage, movement, emission and collision. Knows nothing about Istanbul."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine_core.workspace = true

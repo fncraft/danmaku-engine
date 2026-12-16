@@ -1,0 +1,11 @@
+[package]
+name = "danmaku_game"
+description = "A deterministic, headless framework for danmaku games: runs, stages, waves, enemies, bosses, patterns, the player, scoring and lives. Each game plugs in its own rules."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine_core.workspace = true
+danmaku.workspace = true

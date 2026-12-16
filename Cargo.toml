@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+# Engine crates
+engine_core = { path = "crates/engine_core" }
+engine_platform = { path = "crates/engine_platform" }
+engine_render = { path = "crates/engine_render" }
+engine_audio = { path = "crates/engine_audio" }
+danmaku = { path = "crates/danmaku" }
+danmaku_game = { path = "crates/danmaku_game" }
+danmaku_app = { path = "crates/danmaku_app" }
+
+# External crates
+blake3 = "1"
+wgpu = "31"
+winit = "0.30"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1"
+log = "0.4"
+env_logger = "0.11"
+anyhow = "1"
+thiserror = "2"
+png = "0.18"
+serde_json = "1"
+# Decoding is done in engine_audio, so only the device backend is needed.
+kira = { version = "0.12", default-features = false, features = ["cpal"] }
+lewton = "0.10"
+# Browser build (wasm32): time, logging, storage and async glue.
+web-time = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Storage", "Location"] }
+console_log = "1"
+console_error_panic_hook = "0.1"
+
+[profile.dev]
+# Keep debug builds playable: optimise dependencies, not our own crates.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,5 @@
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+# The browser build (see web/README.md).
+targets = ["wasm32-unknown-unknown"]
