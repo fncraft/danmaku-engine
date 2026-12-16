@@ -502,7 +502,14 @@ pub fn show_inspector(
                                 }
                             });
                         ui.add_space(4.0);
-                        changed |= ui.checkbox(&mut v.aimed, "Aim at player").changed();
+                        if ui.checkbox(&mut v.aimed, "Aim at player").changed() {
+                            if v.aimed && v.angle == 90 {
+                                v.angle = 0;
+                            } else if !v.aimed && v.angle == 0 {
+                                v.angle = 90;
+                            }
+                            changed = true;
+                        }
                     });
                     ui.add_space(12.0);
                     let sp = if v.shape == ShapeKind::Fan { Some(v.spread) } else { None };

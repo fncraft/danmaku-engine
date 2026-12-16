@@ -51,6 +51,19 @@ impl NewFolderModal {
     }
 }
 
+struct EngineProcess {
+    child: std::process::Child,
+    temp_script: Option<PathBuf>,
+}
+
+impl Drop for EngineProcess {
+    fn drop(&mut self) {
+        if let Some(p) = &self.temp_script {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 struct StudioApp {
     project: DiagramProject,
     report: CompileReport,
@@ -69,6 +82,8 @@ struct StudioApp {
     show_code_drawer: bool,
     code_tab: CodeViewTab,
     new_folder_modal: Option<NewFolderModal>,
+    engine_process: Option<EngineProcess>,
+    launch_error: Option<String>,
     toast: Option<(String, bool)>,
     needs_fit: bool,
 }
@@ -118,6 +133,8 @@ impl StudioApp {
             show_code_drawer: false,
             code_tab: CodeViewTab::Lua,
             new_folder_modal: None,
+            engine_process: None,
+            launch_error: None,
             toast: None,
             needs_fit: true,
         }
@@ -345,11 +362,47 @@ impl StudioApp {
             Err(e) => self.set_toast(format!("Open failed: {e:#}"), true),
         }
     }
+    fn poll_engine_process(&mut self, ctx: &egui::Context) {
+        let Some(proc) = &mut self.engine_process else {
+            return;
+        };
+        match proc.child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stderr_msg = String::new();
+                if let Some(mut err) = proc.child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut err, &mut stderr_msg);
+                }
+                if let Some(p) = proc.temp_script.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+                self.engine_process = None;
+                if !status.success() {
+                    let detail = stderr_msg.trim();
+                    let msg = if detail.is_empty() {
+                        format!("Engine exited with {status}")
+                    } else {
+                        detail.to_owned()
+                    };
+                    self.launch_error = Some(msg.clone());
+                    self.set_toast("Engine failed to start (see banner)", true);
+                } else {
+                    self.set_toast("Engine closed", false);
+                }
+            }
+            Ok(None) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            Err(_) => {
+                self.engine_process = None;
+            }
+        }
+    }
 }
 
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ensure_valid_view();
+        self.poll_engine_process(ui.ctx());
 
         if !ui.ctx().egui_wants_keyboard_input() {
             let save = ui.input(|i| i.modifiers.command && i.key_pressed(Key::S));
@@ -525,11 +578,17 @@ impl eframe::App for StudioApp {
                 ui.separator();
                 ui.checkbox(&mut self.auto_reload, "Live Reload");
                 ui.toggle_value(&mut self.show_code_drawer, "</> Code");
-                if ui
+                if let Some(proc) = &mut self.engine_process {
+                    ui.colored_label(Color32::from_rgb(100, 235, 155), "● Engine Running");
+                    if ui.button("■ Stop").clicked() {
+                        let _ = proc.child.kill();
+                    }
+                } else if ui
                     .button("▶ Run in Engine")
-                    .on_hover_text("Launch this game folder (or a temp main.lua) in the full wgpu danmaku runner")
+                    .on_hover_text("Validate and launch in the full wgpu danmaku runner")
                     .clicked()
                 {
+                    self.launch_error = None;
                     if self.report.is_ok() {
                         match launch_in_engine(
                             &self.report.lua_source,
@@ -537,11 +596,26 @@ impl eframe::App for StudioApp {
                             &self.project,
                             &self.report,
                         ) {
-                            Ok(msg) => self.set_toast(msg, false),
-                            Err(e) => self.set_toast(format!("Launch failed: {e:#}"), true),
+                            Ok((proc, msg)) => {
+                                self.engine_process = Some(proc);
+                                self.set_toast(msg, false);
+                            }
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                self.launch_error = Some(msg);
+                                self.set_toast("Engine launch failed (see banner)", true);
+                            }
                         }
                     } else {
-                        self.set_toast("Fix validation errors before launching in engine", true);
+                        let first = self
+                            .report
+                            .global_errors
+                            .first()
+                            .or_else(|| self.report.node_errors.values().next())
+                            .cloned()
+                            .unwrap_or_else(|| "Fix diagram validation errors first".into());
+                        self.launch_error = Some(format!("Cannot launch — diagram error: {first}"));
+                        self.set_toast("Fix validation errors before launching", true);
                     }
                 }
 
@@ -569,6 +643,21 @@ impl eframe::App for StudioApp {
                 }
             });
         });
+
+        // 1b. Prominent Engine Launch Error Banner (never silently swallow failures!)
+        if let Some(err) = self.launch_error.clone() {
+            egui::Panel::top("launch_error_banner").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        Color32::from_rgb(255, 110, 120),
+                        RichText::new(format!("Engine Error: {err}")).strong(),
+                    );
+                    if ui.small_button("Dismiss").clicked() {
+                        self.launch_error = None;
+                    }
+                });
+            });
+        }
 
         // 2. Optional bottom Live Code Drawer
         if self.show_code_drawer {
@@ -1137,41 +1226,118 @@ impl eframe::App for StudioApp {
     }
 }
 
+fn workspace_root() -> Option<PathBuf> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+}
+
+fn find_danmaku_binary() -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) { "danmaku.exe" } else { "danmaku" };
+    // 1. Sibling binary in the same target/{debug,release} folder as `danmaku-studio`
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(sib) = exe.parent().map(|d| d.join(bin_name))
+        && sib.is_file()
+    {
+        return Some(sib);
+    }
+    // 2. Workspace target/debug or target/release
+    if let Some(root) = workspace_root() {
+        for profile in ["debug", "release"] {
+            let cand = root.join("target").join(profile).join(bin_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
 fn launch_in_engine(
     lua_source: &str,
     project_dir: Option<&Path>,
     project: &DiagramProject,
     report: &CompileReport,
-) -> Result<String> {
-    let script = if let Some(dir) = project_dir {
-        save_game_folder(dir, project, report)?;
-        dir.join("main.lua")
+) -> Result<(EngineProcess, String)> {
+    use std::process::{Command, Stdio};
+
+    // Stage the runnable script:
+    // - Inside a Studio-managed folder (`game.dmkgraph.json` exists): sync & run `main.lua`
+    // - Inside an external game folder (e.g. `games/easy-mode`): write a hidden sibling
+    //   `.danmaku-studio-run.lua` so all relative PNG/OGG assets resolve without clobbering `main.lua`
+    // - No folder open: write to a temporary folder
+    let (script, temp_script) = if let Some(dir) = project_dir {
+        if dir.join("game.dmkgraph.json").is_file() {
+            save_game_folder(dir, project, report)?;
+            (dir.join("main.lua"), None)
+        } else {
+            let p = dir.join(".danmaku-studio-run.lua");
+            std::fs::write(&p, lua_source)
+                .with_context(|| format!("writing {}", p.display()))?;
+            (p.clone(), Some(p))
+        }
     } else {
         let dir = std::env::temp_dir().join("danmaku-studio-run");
         std::fs::create_dir_all(&dir)?;
         let p = dir.join("main.lua");
         std::fs::write(&p, lua_source)?;
-        p
+        (p, None)
     };
 
-    let sibling = std::env::current_exe().ok().and_then(|p| {
-        p.parent()
-            .map(|d| d.join(if cfg!(windows) { "danmaku.exe" } else { "danmaku" }))
-    });
-    if let Some(bin) = sibling.filter(|p| p.is_file()) {
-        std::process::Command::new(&bin)
+    if let Some(bin) = find_danmaku_binary() {
+        // Fast preflight validation so missing PNGs/audio or script errors surface immediately in Studio!
+        let check = Command::new(&bin)
+            .arg("--check-script")
+            .arg(&script)
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("checking script with {}", bin.display()))?;
+        if !check.status.success() {
+            if let Some(tmp) = &temp_script {
+                let _ = std::fs::remove_file(tmp);
+            }
+            let err_text = String::from_utf8_lossy(&check.stderr).trim().to_owned();
+            let out_text = String::from_utf8_lossy(&check.stdout).trim().to_owned();
+            let detail = if !err_text.is_empty() { err_text } else { out_text };
+            anyhow::bail!(
+                "{}",
+                if detail.is_empty() {
+                    format!("{} exited with {}", bin.display(), check.status)
+                } else {
+                    detail
+                }
+            );
+        }
+
+        let child = Command::new(&bin)
             .arg("--script")
             .arg(&script)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("spawning {}", bin.display()))?;
-        return Ok(format!("Launched {} in engine", script.display()));
+        return Ok((
+            EngineProcess { child, temp_script },
+            format!("Launched {} in {}", script.display(), bin.display()),
+        ));
     }
-    std::process::Command::new("cargo")
+
+    let mut cmd = Command::new("cargo");
+    if let Some(root) = workspace_root() {
+        cmd.current_dir(root);
+    }
+    let child = cmd
         .args(["run", "--bin", "danmaku", "--", "--script"])
         .arg(&script)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .context("spawning cargo run --bin danmaku")?;
-    Ok(format!("Launched {} via cargo run", script.display()))
+    Ok((
+        EngineProcess { child, temp_script },
+        format!("Building & launching {} via cargo run", script.display()),
+    ))
 }
 
 fn main() -> Result<()> {

@@ -420,9 +420,12 @@ impl<A: App> Shell<A> {
         let size = window.inner_size();
         renderer.resize(size.width, size.height);
         self.app.started(&mut renderer);
-        // In the browser, take keyboard focus so the game hears keys at once.
-        #[cfg(target_arch = "wasm32")]
-        window.focus_window();
+        // Bring the window forward and take keyboard focus unless running unattended
+        // (e.g. headless screenshot/video capture). This ensures launching `danmaku`
+        // from Danmaku Studio brings the game window in front of the editor on macOS.
+        if !self.options.unattended() {
+            window.focus_window();
+        }
         self.running = Some(Running { window, renderer });
     }
 
