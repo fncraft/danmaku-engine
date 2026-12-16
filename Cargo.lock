@@ -2192,6 +2192,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "starfall"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "danmaku_app",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
