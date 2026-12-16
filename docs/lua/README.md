@@ -1,6 +1,6 @@
 # Make a danmaku game in Lua
 
-[API reference](reference.md) · [Project files and modules](#split-your-game-into-modules) · [Export](#share-your-game) · [Troubleshooting](#troubleshooting)
+[API reference](reference.md) · [Shortcuts](#shortcuts-and-full-control) · [Project files and modules](#split-your-game-into-modules) · [Export](#share-your-game) · [Troubleshooting](#troubleshooting)
 
 The `danmaku` command runs Lua games. It includes the player, collisions, scoring, menus, a pixel font and built-in art. You can make a campaign by editing Lua files and adding your own portraits and music.
 
@@ -48,31 +48,20 @@ end
 
 on("graze", { every = 20, bombs = 1, points = 500 })
 
+-- A ring of six that turns a little each time.
 pattern("sweep", function()
-    for i = 0, 29 do
-        ring { count = 6, speed = 140, angle = i * 12, sprite = "blue_orb" }
-        wait(0.1)
-    end
+    spiral { count = 6, speed = 140, sprite = "blue_orb" }
 end)
 
-enemy("lamp", { health = 12, radius = 14, pattern = "sweep" })
+enemy("lamp", { health = 12, pattern = "sweep" })
 
 stage("First Light", function()
     say("Tower", "Find the gap between the blue lights.")
 
-    for i = 1, 3 do
-        wave("lamp", { x = 180 * i, y = -20, to_y = 150, hold = 180 })
-        wait(0.5)
-    end
+    row("lamp", { count = 3, every = 0.5 })
     wait_clear()
 
-    boss {
-        name = "Keeper",
-        phases = {
-            { name = "Signal", pattern = "sweep", health = 400,
-              seconds = 20, sway = 100, period = 480 }
-        }
-    }
+    boss { name = "Keeper", pattern = "sweep", seconds = 20, sway = 100 }
     say("Tower", "The channel is clear.")
 end)
 ```
@@ -84,32 +73,53 @@ Check the script without opening a window, then play it.
 ./target/debug/danmaku run beacon
 ```
 
-**What happens when you press Z?** Once the conversation ends, three lamps enter half a second apart. Each fires its own copy of the same looping attack. After the last lamp leaves or is defeated, the Keeper starts a single phase. Deplete its health or survive 20 seconds to finish the fight.
+**What happens when you press Z?** Once the conversation ends, three lamps fly in from the top, spread evenly across the screen and half a second apart. Each fires its own copy of the same looping attack. After the last lamp leaves or is defeated, the Keeper starts a single phase. Deplete its 400 health or survive 20 seconds to finish the fight.
+
+You did not have to give positions, health for the boss or any angles. Each of those has a sensible default, and every one can still be set by hand. See [Shortcuts and full control](#shortcuts-and-full-control).
 
 Change one number at a time and reload to see the effect.
 
 | Change | Result |
 |---|---|
-| `i * 12` to `i * -12` in the ring | Reverse the spiral. |
-| `wait(0.1)` to `wait(0.2)` | Fire five rings per second instead of ten. Both the lamps and the boss use this attack. |
-| `period = 480` to `period = 240` | Halve the time the boss takes to complete a side-to-side cycle. |
+| Add `turn = -12` to the spiral | Reverse the spiral. It turns 12 degrees per ring by default. |
+| Add `every = 0.2` to the spiral | Fire five rings per second instead of ten. Both the lamps and the boss use this attack. |
+| `count = 3` to `count = 5` in the row | Send five lamps, still evenly spaced. |
+| Add `period = 240` to the boss | Halve the time the boss takes to complete a side-to-side cycle. |
 | `every = 20` to `every = 10` | Award a bomb and bonus points twice as often. |
 
 ### Why a loop needs a wait
 
 Lua runs when you load or reload a game. The engine records shots and stage events in order, then plays them at 120 ticks per second. Lua loops build that schedule immediately. Use finite loops. A pattern automatically starts again after the last wait.
 
-In a **pattern**, two shots without a wait fire together. In a **stage**, two wave calls without a wait spawn enemies together. Combat continues during a stage wait. Use `wait_clear()` when you need every enemy gone, or `say()` when you want to freeze combat for a conversation.
+In a **pattern**, two shots without a wait fire together. If a pattern ends without a wait, it rests for one second before it repeats. In a **stage**, two wave calls without a wait spawn enemies together. Combat continues during a stage wait. Use `wait_clear()` when you need every enemy gone, or `say()` when you want to freeze combat for a conversation.
+
+## Shortcuts and full control
+
+Most things work out their own settings. Whenever you want something different, write the option yourself: an explicit value always wins. [Easy Mode](../../games/easy-mode/main.lua) is a complete game written only with these short forms.
+
+| Write this | It works out | Take control with |
+|---|---|---|
+| `sprite("player", "me.png")` | The rectangle covers the whole picture. | `{ file = "sheet.png", x = 0, y = 0, w = 32, h = 32 }` |
+| `animation("player", "walk.png", { frames = 4 })` | The picture is cut into four equal frames, shown for 10 ticks each. | `ticks`, `rows` and `row` for a multi-row sheet, or a list of frame rectangles |
+| `stage("Dusk", { background = "sky.png", music = "dusk.ogg" }, function() ... end)` | The art and music belong to this stage. | `background { stage = 1, file = ..., column = 1, columns = 3 }` and `music()` |
+| `say("Pip", "Hello!")` | The portrait is pip.png, portraits/pip.png or cast/pip.png. The hero, or else the first speaker, stands on the left and others on the right. A speaker keeps the options from their earlier lines. | `{ portrait = "faces/p.png", side = "right", speed = 40 }`. Use `portrait = false` for none. |
+| `wave("moth")` | The enemy enters from the top centre and stops at y = 160. | `x`, `y`, `to_x`, `to_y`. `x` also accepts `"left"`, `"center"` and `"right"`. |
+| `row("moth", { count = 4 })` | Four enemies spread evenly across the screen, 0.4 seconds apart. | `every`, and any `wave` option |
+| `enemy("moth", { pattern = "spin" })` | 10 health and a radius of 14. | `health`, `radius` |
+| `ring {}`, `fan {}`, `rain {}` | 8, 5 and 3 bullets. | `count` |
+| `spiral { count = 6 }` | 30 rings, each turned 12 degrees, 0.1 seconds apart. | `repeats`, `turn`, `every` |
+| `boss { name = "Keeper", pattern = "spin" }` | One phase with 400 health and 30 seconds. | `phases = { ... }` with `health` and `seconds` |
+| `x = 100 * math.cos(a)` | Numbers are rounded to whole units. | Round them yourself |
+
+Use `every = 0.5` on any shot for the pause after it, in seconds, and `seconds(1.5)` anywhere an option counts ticks. Use `print(...)` to show values in the terminal while you work. Each printed line names the file and line it came from.
 
 ## Split your game into modules
 
 The generated main.lua starts with `require("setup")`. This runs setup.lua before the stages. For larger projects, put reusable definitions in separate files. For example, create **mygame/cast/pip.lua**.
 
 ```lua
-local portrait = { portrait = "pip.png", side = "left", speed = 24 }
-
 return function(text)
-    say("Pip", text, portrait)
+    say("Pip", text, { speed = 24 })
 end
 ```
 
@@ -120,7 +130,7 @@ local pip = require("cast.pip")
 
 stage("Radio Check", function()
     pip("Can you hear me?")
-    say("Lux", "Loud and clear.", { portrait = "lux.png", side = "right" })
+    say("Lux", "Loud and clear.")
     pip("Then let's go.")
 end)
 ```
@@ -148,9 +158,8 @@ Run `./target/games/mygame --check-embedded` to validate the packaged campaign w
 |---|---|
 | A module cannot be found | `require("stages.one")` expects `stages/one.lua` under the entry folder. Check spelling and case. |
 | Circular module dependency | If two modules load each other, move shared definitions into a third module. |
-| A command number appears in an error | This counts generated commands. One Lua loop may produce many commands. Check option names and types inside the loop. |
-| Expected a whole number | Use integer option values. Use `wait(0.25)` for a fractional second or `wait_ticks(30)` for exact timing. |
-| Last volley needs a positive wait | Add a wait after the final shot. A wait shorter than half a tick rounds to zero. |
+| Reading an error | Errors start with the file and line to fix, such as `main.lua:12:`. A misspelt option or name comes with a suggestion. |
+| A portrait appears that you did not set | A picture named after the speaker was found. Pass `portrait = false` on their first line. |
 | A stage stalls at `wait_clear()` | Check that each enemy enters the playfield and can leave it. A stationary enemy must be defeated. |
 | A portrait fails to load | Check the path, PNG extension and visible pixels. The atlas rejects fully transparent images. |
 | The browser shows an old version | Rebuild with `build mygame --wasm` and refresh the browser loader. Pressing R on an embedded game restarts its embedded data. |
