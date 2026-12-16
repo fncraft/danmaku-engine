@@ -5,7 +5,7 @@ A bell rings thirteen times. Suzu, the valley's bell tuner, watches the same lea
 From the repository root, run
 
 ```sh
-cargo run -p starfall -- --game games/thirteenth-bell
+cargo run -- run games/thirteenth-bell
 ```
 
 Choose **Start Story** for all three stages, or **Stage Select** to begin a fresh run at any stage. Append `--play` to skip the title screen.
@@ -24,14 +24,14 @@ A close dodge counts as a graze. Every 35 grazes earns a bomb and every 130 earn
 To check the campaign without opening a window, run
 
 ```sh
-cargo run -p starfall -- --check-script games/thirteenth-bell/main.lua
+cargo run -- check games/thirteenth-bell
 ```
 
-To build a standalone game, export beside the art so the build script can resolve relative paths. Repeat the export after editing Lua.
+To embed all referenced art and music directly from Lua, run
 
 ```sh
-cargo run -p starfall -- --game games/thirteenth-bell --export games/thirteenth-bell/game.json
-DANMAKU_GAME="$PWD/games/thirteenth-bell/game.json" cargo build --release -p starfall
+cargo run -- build games/thirteenth-bell
+cargo run -- build games/thirteenth-bell --wasm
 ```
 
-The same export works with `--target wasm32-unknown-unknown`. See the [Lua guide](../../docs/lua/README.md) for the scripting workflow.
+Find the outputs in `target/games/`. See the [Lua guide](../../docs/lua/README.md) for the scripting workflow.

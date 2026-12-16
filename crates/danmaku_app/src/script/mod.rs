@@ -1,5 +1,5 @@
 //! Lua authoring on native hosts, portable command data and Rust-only playback.
-//! See examples/starfall/scripts for a complete campaign.
+//! See scripts for a complete campaign.
 mod gameplay;
 use crate::pattern_file::{Volley, add_steps};
 use anyhow::{Context, Result, bail, ensure};

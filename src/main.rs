@@ -1,18 +1,7 @@
-//! # Starfall
-//!
-//! A small but complete danmaku game on danmaku-engine: a title screen, a
-//! stage of enemy waves, a two-phase boss, bombs, grazing, a pause menu and
-//! game-over and clear screens. Everything is drawn with the renderer's
-//! built-in shapes, so it needs no art files.
-//!
-//! ```bash
-//! cargo run --release -p starfall
-//! ```
-//!
-//! Arrow keys move, Shift focuses, Z shoots, X bombs, Esc pauses. The
-//! engine's shell options work too (`--capture shot.ppm`, `--record
-//! run.mp4`...).
+//! Lua game runner and builder. Run without arguments for the Starfall demo.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod builder;
 mod menu;
 mod preview;
 mod rules;
@@ -664,6 +653,10 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(result) = builder::command() {
+        return result;
+    }
     let mut shell = ShellOptions::default();
     shell.window.title = "Starfall".into();
     let mut start = false;
@@ -677,22 +670,19 @@ fn run() -> Result<()> {
     danmaku_app::parse_command_line(&mut shell, |arg, value| {
         Ok(match arg {
             #[cfg(not(target_arch = "wasm32"))]
-            "--new" => {
+            "new" | "--new" => {
                 new_game = Some(value()?);
                 true
             }
             #[cfg(not(target_arch = "wasm32"))]
-            "--game" => {
+            "run" | "check" | "--game" => {
                 anyhow::ensure!(script.is_none(), "choose one game");
-                script = Some(
-                    std::path::Path::new(&value()?)
-                        .join("main.lua")
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+                script = Some(builder::entry(&value()?)?);
+                check = arg == "check";
                 true
             }
-            "--story" => {
+            "--story" | "--check-embedded" => {
+                check = arg == "--check-embedded";
                 story = true;
                 true
             }
@@ -782,5 +772,5 @@ fn run() -> Result<()> {
 }
 
 fn log_error(e: &anyhow::Error) {
-    eprintln!("starfall: {e:#}");
+    eprintln!("danmaku: {e:#}");
 }

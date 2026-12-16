@@ -4,8 +4,8 @@ Run these commands from the repository root with Rust installed. The native
 preview uses Starfall's player and boss, so you can begin with just a text editor.
 
 ```sh
-cp examples/starfall/patterns/spiral.json my-attack.json
-cargo run -p starfall -- --pattern my-attack.json
+cp patterns/spiral.json my-attack.json
+cargo run -- --pattern my-attack.json
 ```
 
 Dodge with the arrows and hold Shift for precise movement. Try changing
@@ -55,8 +55,8 @@ See [rain.json](rain.json) for simultaneous curves and falling shots.
 ## Check and play
 
 ```sh
-cargo run -p starfall -- --check-pattern my-attack.json
-cargo run -p starfall -- --play --pattern my-attack.json
+cargo run -- --check-pattern my-attack.json
+cargo run -- --play --pattern my-attack.json
 ```
 
 The first command validates the file and reports the shot count and loop

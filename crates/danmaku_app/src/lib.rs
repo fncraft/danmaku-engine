@@ -50,7 +50,7 @@
 //! }
 //! ```
 //!
-//! See `examples/starfall` in the engine repository for a complete game.
+//! See `src` in the engine repository for a complete game.
 
 pub mod atlas;
 pub mod bindings;

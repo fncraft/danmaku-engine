@@ -2,7 +2,7 @@
 
 [First game](README.md) · [Player](#player) · [Weapons](#weapon) · [Rewards](#on) · [Patterns](#pattern) · [Enemies](#enemy) · [Stages](#stage) · [Bosses](#boss) · [Dialogue](#dialogue-and-say) · [Music](#music) · [Modules](#require) · [Limits](#limits)
 
-These defaults apply to the Starfall runner. A different host can supply other settings, sprites, enemy templates and built-in patterns.
+These defaults apply to the `danmaku` runner. A different host can supply other settings, sprites, enemy templates and built-in patterns.
 
 ## Where calls belong
 
@@ -41,7 +41,7 @@ The playfield measures **720 × 960**. The origin is at the upper left. Positive
 
 ## weapon
 
-`weapon { x = -12, angle = -10, focus_angle = -2 }` adds one projectile to every player volley. Supply up to 32 emitters. Without any calls, Starfall fires three shots that narrow while focused. Defining just one emitter replaces that entire default volley.
+`weapon { x = -12, angle = -10, focus_angle = -2 }` adds one projectile to every player volley. Supply up to 32 emitters. Without any calls, The runner fires three shots that narrow while focused. Defining just one emitter replaces that entire default volley.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -73,7 +73,7 @@ Each hit deals one damage. Use `player.shot_interval` in the player options to s
 
 ## pattern
 
-`pattern(name, body)` defines a named attack that loops independently for each enemy or boss phase. Scripted pattern names must be unique. Starfall also supplies `drone.aim`, `warden.spiral`, `nova.bloom` and `nova.starfall`.
+`pattern(name, body)` defines a named attack that loops independently for each enemy or boss phase. Scripted pattern names must be unique. The runner also supplies `drone.aim`, `warden.spiral`, `nova.bloom` and `nova.starfall`.
 
 ### ring, fan and rain
 
@@ -128,7 +128,7 @@ end)
 | `drops` | 1 | Number of score items dropped on defeat, 0–64 |
 | `pattern` | None | Default pattern name. Supply one in the wave if omitted here. |
 
-Starfall's built-in `drone` has 20 health and `warden` has 140. Supply a pattern when spawning either.
+The runner's built-in `drone` has 20 health and `warden` has 140. Supply a pattern when spawning either.
 
 ## stage
 
@@ -220,7 +220,7 @@ Use trusted project files. The loader checks content before play. Lua defines th
 
 ## Animated sprites and stage art
 
-Starfall reads these definitions before the first stage. Add `hero` and `theme` to your existing `game` call to enable portrait side panels and menu music. Match the hero name to a speaker with a portrait.
+The runner reads these definitions before the first stage. Add `hero` and `theme` to your existing `game` call to enable portrait side panels and menu music. Match the hero name to a speaker with a portrait.
 
 ```lua
 game { title = "The Thirteenth Bell", hero = "Suzu", theme = "music/river.ogg" }

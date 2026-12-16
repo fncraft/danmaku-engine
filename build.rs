@@ -18,7 +18,9 @@ fn main() {
     let file = script
         .canonicalize()
         .unwrap_or_else(|e| panic!("{}: {e}", script.display()));
-    let root = file.parent().unwrap();
+    println!("cargo:rerun-if-env-changed=DANMAKU_ASSETS");
+    let assets = env::var_os("DANMAKU_ASSETS").map(PathBuf::from);
+    let root = assets.as_deref().unwrap_or_else(|| file.parent().unwrap());
     let rows: Vec<Value> = serde_json::from_slice(&fs::read(&file).unwrap())
         .expect("DANMAKU_GAME must point to exported JSON");
     let mut keys = BTreeSet::new();

@@ -1,14 +1,14 @@
 # Make a game with Lua 5.4
 
-[First stage tutorial](../../../docs/lua/README.md) · [Lua API reference](../../../docs/lua/reference.md) · [Troubleshooting](../../../docs/lua/README.md#troubleshooting)
+[First stage tutorial](../docs/lua/README.md) · [Lua API reference](../docs/lua/reference.md) · [Troubleshooting](../docs/lua/README.md#troubleshooting)
 
 From the repository root, build the runner once and create a fresh game.
 With a prebuilt runner you can skip Cargo entirely.
 
 ```sh
-cargo build -p starfall
-./target/debug/starfall --new mygame
-./target/debug/starfall --game mygame
+cargo build
+./target/debug/danmaku new mygame
+./target/debug/danmaku run mygame
 ```
 
 The new directory contains **main.lua** for the campaign, **setup.lua**
@@ -105,7 +105,7 @@ end)
 - Call `say(speaker, text, options)` directly in a stage or inside a named
   conversation. Options are optional. Consecutive lines freeze combat.
   Use `\n` for line breaks. The pixel font supports English and Turkish.
-- Use square PNGs with transparent backgrounds. Starfall fits up to ten
+- Use square PNGs with transparent backgrounds. The runner fits up to ten
   unique portraits into its atlas at 192 × 192 each. Paths are relative to
   the script and must stay inside its directory. Omit `portrait` for text
   alone. The default side is left.
@@ -139,7 +139,7 @@ aimed attack use `aimed = true` and an optional angle offset.
 
 ## Spawn enemies and bosses
 
-Starfall uses a 720 × 960 playfield. A wave call spawns one enemy.
+The runner uses a 720 × 960 playfield. A wave call spawns one enemy.
 Use a Lua loop for a formation. Choose a built-in `drone` or `warden`
 and supply `x`, `y` and `pattern`, or define your own enemy before
 the stages. A wave can override the template's default pattern.
@@ -187,28 +187,18 @@ seconds. Omit sway for a stationary boss. Period is in ticks.
 Validate a game without a window or run its exported data.
 
 ```sh
-./target/debug/starfall --check-script mygame/main.lua
-./target/debug/starfall --game mygame --export mygame/game.json
-./target/debug/starfall --script mygame/game.json
+./target/debug/danmaku --check-script mygame/main.lua
+./target/debug/danmaku run mygame --export mygame/game.json
+./target/debug/danmaku --script mygame/game.json
 ```
 
 Use a new output filename for each export. Keep the JSON beside main.lua
 so asset paths still resolve. Modules are compiled into the JSON. Players
 using the native runner can also play the Lua folder directly.
 
-For a standalone build, set `DANMAKU_GAME` to the absolute path of your
-exported JSON. Cargo embeds the campaign and referenced PNG, WAV and Ogg
-files. The game opens on its own title screen. Pass `--play` to skip it.
-
-```sh
-DANMAKU_GAME="$PWD/mygame/game.json" cargo build --release -p starfall
-DANMAKU_GAME="$PWD/mygame/game.json" cargo build --release -p starfall --target wasm32-unknown-unknown
-```
-
-The native executable is in target/release. The WASM artifact goes in
-target/wasm32-unknown-unknown/release and needs the usual browser loader.
-Without the variable, Starfall keeps its original menu and `--story`
-plays the bundled example. The browser uses `?--story` for that option.
+For a standalone game, run `cargo run -- build mygame` directly from Lua.
+Add `--wasm` for a browser module. See [sharing a game](../docs/lua/README.md#share-your-game)
+for output paths and requirements.
 
 ## How playback works
 

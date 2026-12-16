@@ -29,7 +29,7 @@ pub fn create(folder: &str) -> Result<()> {
     ] {
         fs::write(root.join(name), bytes)?;
     }
-    println!("Created {folder}/main.lua. Run with cargo run -p starfall -- --game {folder:?}");
+    println!("Created {folder}/main.lua. Run with cargo run -- run {folder:?}");
     Ok(())
 }
 
@@ -386,7 +386,7 @@ mod tests {
 fn thirteenth_bell_plays_through_all_three_stages() {
     use danmaku_app::danmaku_game::{InputFrame as Key, Outcome};
     let path = format!(
-        "{}/../../games/thirteenth-bell/main.lua",
+        "{}/games/thirteenth-bell/main.lua",
         env!("CARGO_MANIFEST_DIR")
     );
     let (story, mut run) = Story::load(Some(path), &RunConfig::default(), None, false).unwrap();

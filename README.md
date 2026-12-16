@@ -31,10 +31,16 @@ Built for and extracted from
 Build the runner once, then use it to create and play a project.
 
 ```sh
-cargo build -p starfall
-./target/debug/starfall --new mygame
-./target/debug/starfall --game mygame
+cargo build
+./target/debug/danmaku new mygame
+./target/debug/danmaku check mygame
+./target/debug/danmaku run mygame
+./target/debug/danmaku build mygame
+./target/debug/danmaku build mygame --wasm
 ```
+
+Builds go to `target/games/`. To try the included campaign, run
+`cargo run -- run games/thirteenth-bell`.
 
 Edit **mygame/setup.lua** for player movement, weapons, bomb and graze
 rewards, enemies and attack patterns. Edit **mygame/main.lua** for
@@ -44,18 +50,18 @@ reload. The runner includes Lua 5.4.
 - [Build your first Lua stage](docs/lua/README.md) with a complete playable example.
 - [Look up Lua functions and defaults](docs/lua/reference.md) for gameplay, attacks, dialogue and music.
 - [Export a native or WASM game](docs/lua/README.md#share-your-game) with embedded assets.
-- [Browse the starter project](examples/starfall/scripts/README.md) and its Lua modules.
+- [Browse the starter project](scripts/README.md) and its Lua modules.
 
 ## Try making an attack
 
 With Rust installed, run the native pattern preview from this checkout.
 
 ```sh
-cargo run -p starfall -- --pattern examples/starfall/patterns/spiral.json
+cargo run -- --pattern patterns/spiral.json
 ```
 
 Edit the JSON, save and press **R** to restart with your changes. Hold
-**S** for half speed. The [pattern guide](examples/starfall/patterns/README.md)
+**S** for half speed. The [pattern guide](patterns/README.md)
 walks through building an attack and playing it in the campaign.
 
 ## Crates
@@ -96,13 +102,12 @@ danmaku_app = { git = "https://github.com/fncraft/danmaku-engine" }
 2. **App**: implement `danmaku_app::App` (`started`, `update`, `draw`) and
    call `danmaku_app::run`. The shell does the rest, in the browser too.
 
-[`examples/starfall`](examples/starfall) is a complete small game in about
-600 lines. It has a title screen, enemy waves, a two-phase boss, bombs,
+The [root runner](src) includes Starfall, a demo with a title screen, enemy waves, a two-phase boss, bombs,
 grazing and pause and game-over screens, all drawn with built-in shapes:
 
 ```bash
-cargo run --release -p starfall
-cargo test -p starfall      # a bot clears the stage; runs are deterministic
+cargo run --release
+cargo test      # a bot clears the stage; runs are deterministic
 ```
 
 The shell's command-line options work in every game: `--capture
