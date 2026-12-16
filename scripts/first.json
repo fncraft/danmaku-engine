@@ -1,10 +1,12 @@
 [
   {
+    "at": "setup.lua:2",
     "op": "game",
     "subtitle": "A runway full of stars",
     "title": "Night Shift"
   },
   {
+    "at": "setup.lua:3",
     "bomb_ticks": 150,
     "bombs": 2,
     "focus_speed": 145,
@@ -17,6 +19,7 @@
   },
   {
     "angle": -12,
+    "at": "setup.lua:11",
     "focus_angle": -2,
     "focus_x": -8,
     "op": "weapon",
@@ -24,6 +27,7 @@
   },
   {
     "angle": 0,
+    "at": "setup.lua:11",
     "focus_angle": 0,
     "focus_x": 0,
     "op": "weapon",
@@ -31,12 +35,14 @@
   },
   {
     "angle": 12,
+    "at": "setup.lua:11",
     "focus_angle": 2,
     "focus_x": 8,
     "op": "weapon",
     "x": 14
   },
   {
+    "at": "setup.lua:14",
     "bombs": 1,
     "event": "graze",
     "every": 20,
@@ -44,11 +50,13 @@
     "points": 1000
   },
   {
+    "at": "setup.lua:15",
     "event": "miss",
     "op": "reaction",
     "shield": 300
   },
   {
+    "at": "setup.lua:16",
     "drops": 2,
     "health": 22,
     "name": "lantern",
@@ -58,11 +66,13 @@
     "score": 750
   },
   {
+    "at": "setup.lua:18",
     "name": "pinwheel",
     "op": "pattern"
   },
   {
     "angle": 0,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -72,6 +82,7 @@
   },
   {
     "angle": 12,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -81,6 +92,7 @@
   },
   {
     "angle": 24,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -90,6 +102,7 @@
   },
   {
     "angle": 36,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -99,6 +112,7 @@
   },
   {
     "angle": 48,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -108,6 +122,7 @@
   },
   {
     "angle": 60,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -117,6 +132,7 @@
   },
   {
     "angle": 72,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -126,6 +142,7 @@
   },
   {
     "angle": 84,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -135,6 +152,7 @@
   },
   {
     "angle": 96,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -144,6 +162,7 @@
   },
   {
     "angle": 108,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -153,6 +172,7 @@
   },
   {
     "angle": 120,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -162,6 +182,7 @@
   },
   {
     "angle": 132,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -171,6 +192,7 @@
   },
   {
     "angle": 144,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -180,6 +202,7 @@
   },
   {
     "angle": 156,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -189,6 +212,7 @@
   },
   {
     "angle": 168,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -198,6 +222,7 @@
   },
   {
     "angle": 180,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -207,6 +232,7 @@
   },
   {
     "angle": 192,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -216,6 +242,7 @@
   },
   {
     "angle": 204,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -225,6 +252,7 @@
   },
   {
     "angle": 216,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -234,6 +262,7 @@
   },
   {
     "angle": 228,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -243,6 +272,7 @@
   },
   {
     "angle": 240,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -252,6 +282,7 @@
   },
   {
     "angle": 252,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -261,6 +292,7 @@
   },
   {
     "angle": 264,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -270,6 +302,7 @@
   },
   {
     "angle": 276,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -279,6 +312,7 @@
   },
   {
     "angle": 288,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -288,6 +322,7 @@
   },
   {
     "angle": 300,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -297,6 +332,7 @@
   },
   {
     "angle": 312,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -306,6 +342,7 @@
   },
   {
     "angle": 324,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -315,6 +352,7 @@
   },
   {
     "angle": 336,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -324,6 +362,7 @@
   },
   {
     "angle": 348,
+    "at": "setup.lua:20",
     "count": 6,
     "op": "shot",
     "shape": "ring",
@@ -332,11 +371,13 @@
     "wait": 12
   },
   {
+    "at": "setup.lua:25",
     "name": "echo",
     "op": "pattern"
   },
   {
     "aimed": true,
+    "at": "setup.lua:26",
     "count": 5,
     "op": "shot",
     "shape": "fan",
@@ -346,6 +387,7 @@
     "wait": 72
   },
   {
+    "at": "setup.lua:28",
     "count": 16,
     "curve": 22,
     "op": "shot",
@@ -355,19 +397,21 @@
     "wait": 96
   },
   {
+    "at": "first.lua:12",
     "op": "stage",
     "subtitle": "Runway 04",
     "title": "Night Shift"
   },
   {
+    "at": "first.lua:8",
     "op": "say",
     "portrait": "pip.png",
     "side": "left",
     "speaker": "Pip",
-    "speed": 30,
     "text": "Tower, I have a light on the runway."
   },
   {
+    "at": "first.lua:9",
     "op": "say",
     "portrait": "lux.png",
     "side": "right",
@@ -376,6 +420,7 @@
     "text": "Just one? Give me a second."
   },
   {
+    "at": "first.lua:18",
     "hold": 140,
     "kind": "lantern",
     "op": "wave",
@@ -385,10 +430,12 @@
     "y": -20
   },
   {
+    "at": "first.lua:20",
     "op": "wait",
     "ticks": 42
   },
   {
+    "at": "first.lua:18",
     "hold": 140,
     "kind": "lantern",
     "op": "wave",
@@ -398,10 +445,12 @@
     "y": -20
   },
   {
+    "at": "first.lua:20",
     "op": "wait",
     "ticks": 42
   },
   {
+    "at": "first.lua:18",
     "hold": 140,
     "kind": "lantern",
     "op": "wave",
@@ -411,10 +460,12 @@
     "y": -20
   },
   {
+    "at": "first.lua:20",
     "op": "wait",
     "ticks": 42
   },
   {
+    "at": "first.lua:18",
     "hold": 140,
     "kind": "lantern",
     "op": "wave",
@@ -424,21 +475,24 @@
     "y": -20
   },
   {
+    "at": "first.lua:20",
     "op": "wait",
     "ticks": 42
   },
   {
+    "at": "first.lua:22",
     "op": "clear"
   },
   {
+    "at": "first.lua:23",
     "op": "say",
     "portrait": "pip.png",
     "side": "left",
     "speaker": "Pip",
-    "speed": 30,
     "text": "That's plenty. You can stop now."
   },
   {
+    "at": "first.lua:24",
     "op": "say",
     "portrait": "lux.png",
     "side": "right",
@@ -447,10 +501,12 @@
     "text": "But you haven't seen the landing lights!"
   },
   {
+    "at": "first.lua:25",
     "name": "Lux",
     "op": "boss"
   },
   {
+    "at": "first.lua:25",
     "health": 450,
     "op": "phase",
     "pattern": "pinwheel",
@@ -458,6 +514,7 @@
     "sway": 80
   },
   {
+    "at": "first.lua:25",
     "health": 500,
     "name": "Landing Lights",
     "op": "phase",
@@ -465,14 +522,15 @@
     "seconds": 20
   },
   {
+    "at": "first.lua:32",
     "op": "say",
     "portrait": "pip.png",
     "side": "left",
     "speaker": "Pip",
-    "speed": 30,
     "text": "Clear to land."
   },
   {
+    "at": "first.lua:33",
     "op": "end"
   }
 ]

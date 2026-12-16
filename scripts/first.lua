@@ -1,12 +1,12 @@
 -- Press R to reload the entire project.
 require("setup")
 
-local pilot = { portrait = "pip.png", side = "left", speed = 30 }
-local keeper = { portrait = "lux.png", side = "right", speed = 24 }
-
+-- Portraits are found by name: Pip uses pip.png. The first speaker stands on
+-- the left and the others on the right. Options on a speaker's first line,
+-- like Lux's slower speed, stay with them.
 dialogue("intro", function()
-    say("Pip", "Tower, I have a light on the runway.", pilot)
-    say("Lux", "Just one? Give me a second.", keeper)
+    say("Pip", "Tower, I have a light on the runway.")
+    say("Lux", "Just one? Give me a second.", { speed = 24 })
 end)
 
 stage("Night Shift", function()
@@ -20,8 +20,8 @@ stage("Night Shift", function()
         wait(0.35)
     end
     wait_clear()
-    say("Pip", "That's plenty. You can stop now.", pilot)
-    say("Lux", "But you haven't seen the landing lights!", keeper)
+    say("Pip", "That's plenty. You can stop now.")
+    say("Lux", "But you haven't seen the landing lights!")
     boss {
         name = "Lux",
         phases = {
@@ -29,6 +29,6 @@ stage("Night Shift", function()
             { name = "Landing Lights", pattern = "echo", health = 500, seconds = 20 }
         }
     }
-    say("Pip", "Clear to land.", pilot)
+    say("Pip", "Clear to land.")
     stage_clear()
 end, "Runway 04")
