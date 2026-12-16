@@ -269,6 +269,12 @@ struct Shell<A: App> {
     record_frame: u64,
     started: Instant,
     rate: FrameRate,
+    /// When the last redraw was requested, for pacing (see
+    /// [`frame_interval`](Shell::frame_interval)).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    last_request: Option<Instant>,
+    /// The window is fully hidden (minimised, covered, another space).
+    occluded: bool,
     error: Option<anyhow::Error>,
     quit: bool,
 }
@@ -301,6 +307,8 @@ pub fn run<A: App>(options: ShellOptions, app: A) -> Result<()> {
             frames: 0,
             fps: 0.0,
         },
+        last_request: None,
+        occluded: false,
         error: None,
         quit: false,
     };
@@ -315,7 +323,8 @@ pub fn run<A: App>(options: ShellOptions, app: A) -> Result<()> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        event_loop.set_control_flow(ControlFlow::Poll);
+        // `about_to_wait` paces redraws; `Poll` would spin a core.
+        event_loop.set_control_flow(ControlFlow::Wait);
         let run = event_loop.run_app(&mut shell);
         // Finish the video even if the loop ended badly.
         if let Some(recorder) = shell.recorder.take()
@@ -339,6 +348,28 @@ impl<A: App> Shell<A> {
         } else {
             self.started.elapsed().as_secs_f32()
         }
+    }
+
+    /// Shortest time between redraws, or `None` to draw as fast as possible
+    /// (`--no-vsync`). Natively, winit delivers a requested redraw as soon
+    /// as the event loop is idle, and a Metal surface does not always block
+    /// until the display refreshes (a hidden window never does), so without
+    /// pacing the shell would draw tens of thousands of frames a second.
+    /// Slightly shorter than the refresh period so that vsync, not this
+    /// timer, sets the pace when presenting does block.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn frame_interval(&self) -> Option<Duration> {
+        if !self.options.vsync {
+            return None;
+        }
+        let millihertz = self
+            .running
+            .as_ref()
+            .and_then(|r| r.window.current_monitor())
+            .and_then(|m| m.refresh_rate_millihertz())
+            .filter(|&mhz| mhz >= 30_000)
+            .unwrap_or(60_000);
+        Some(Duration::from_secs_f64(0.95 * 1000.0 / f64::from(millihertz)))
     }
 
     /// Open the window and start setting up the GPU. Natively this
@@ -427,6 +458,7 @@ impl<A: App> Shell<A> {
                 frames: 0,
                 fps: self.rate.frames as f32 / secs,
             };
+            log::debug!("{:.1} fps", self.rate.fps);
         }
 
         let time = self.now();
@@ -513,6 +545,18 @@ impl<A: App> ApplicationHandler for Shell<A> {
                     running.renderer.resize(size.width, size.height);
                 }
             }
+            WindowEvent::Occluded(hidden) => {
+                // Nobody can see a hidden window: stop drawing it, unless a
+                // screenshot or video needs the frames.
+                self.occluded = hidden && !self.options.unattended() && self.recorder.is_none();
+                if !self.occluded {
+                    // Do not count the hidden time as a stall to catch up.
+                    self.last_frame = None;
+                    if let Some(running) = &self.running {
+                        running.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Focused(false) => {
                 self.keyboard.clear();
                 self.app.focus_lost(self.options.unattended());
@@ -536,8 +580,33 @@ impl<A: App> ApplicationHandler for Shell<A> {
             event_loop.exit();
             return;
         }
-        if let Some(running) = &self.running {
+        let Some(running) = &self.running else {
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            // The browser already ties redraws to the display.
             running.window.request_redraw();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.occluded {
+                // Sleep until the window is shown again (`Occluded(false)`).
+                event_loop.set_control_flow(ControlFlow::Wait);
+                return;
+            }
+            let now = Instant::now();
+            let due = match (self.frame_interval(), self.last_request) {
+                (Some(interval), Some(last)) => last + interval,
+                _ => now,
+            };
+            if now >= due {
+                self.last_request = Some(now);
+                running.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+            }
         }
     }
 }
