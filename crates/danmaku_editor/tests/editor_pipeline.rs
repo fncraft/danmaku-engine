@@ -227,11 +227,21 @@ fn easy_mode_imports_compactly_with_folded_rows_and_waits() {
         );
     }
 
-    // Re-exported Lua must validate cleanly in the real Lua 5.4 VM
+    // Verify Easy Mode's sprites, backgrounds, and dialogue portraits were preserved!
+    assert!(proj.assets.backgrounds.len() >= 3, "expected title + 2 stage backgrounds");
+    assert!(proj.assets.sprite("player").is_some(), "expected player sprite");
+    assert!(proj.assets.sprite("boss.Mio").is_some(), "expected boss.Mio sprite");
+    assert!(proj.assets.sprite("enemy.moth").is_some(), "expected enemy.moth sprite");
+    assert!(!proj.assets.cast.is_empty(), "expected dialogue cast portraits");
+
+    // Re-exported Lua must validate cleanly in the real Lua 5.4 VM (including animations & backgrounds!)
     let re_json = export_lua("main.lua", &rep.lua_source).expect("easy-mode Lua round-trip");
     let c = Campaign::with_libraries(&re_json, base_pattern_library, BUILTIN_ENEMIES, Layer(1))
         .expect("re-exported easy-mode compiles");
     assert_eq!(c.stages.len(), 2);
+    assert!(c.backgrounds.len() >= 3);
+    assert!(c.clips.contains_key("player"));
+    assert!(c.clips.contains_key("boss.Mio"));
 }
 
 #[test]

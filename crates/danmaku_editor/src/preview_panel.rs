@@ -1,6 +1,7 @@
 //! Live playable, scrubbable 120 Hz simulation preview panel with interactive
 //! playfield gizmos (drag Wave waypoints, Boss home, and Glide targets directly!).
 
+use crate::assets_cache::AssetCache;
 use crate::compile::{CompileReport, expand_wave_formation};
 use crate::model::*;
 use crate::sim::{LiveSim, PreviewMode};
@@ -74,12 +75,14 @@ fn read_keyboard_input(ui: &Ui, enabled: bool) -> InputFrame {
     f
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_preview_panel(
     ui: &mut Ui,
     project: &mut DiagramProject,
     report: &CompileReport,
     sim: &mut LiveSim,
     pstate: &mut PreviewState,
+    cache: &mut AssetCache,
     selected_node: Option<NodeId>,
     selected_pattern: Option<NodeId>,
 ) -> PreviewAction {
@@ -208,7 +211,7 @@ pub fn show_preview_panel(
         run.tick(InputFrame::SHOOT);
     }
 
-    // Background sky + spell-card ink tint
+    // Background: custom scrolling stage PNG if available, otherwise procedural starfield
     let spell_active = sim
         .run
         .as_ref()
@@ -221,25 +224,61 @@ pub fn show_preview_panel(
     };
     painter.rect_filled(pf_rect, 4.0, bg_col);
 
-    // Subtle procedural starfield grid
-    let tick_f = sim.run.as_ref().map_or(0.0, |r| r.tick.0 as f32 / 120.0);
-    for idx in 0..36 {
-        let sx = ((idx * 173 + 53) % 720) as f32;
-        let sy = ((idx * 241 + 97) as f32 + tick_f * (24.0 + (idx % 4) as f32 * 14.0)) % 960.0;
-        let alpha = 40 + (idx % 5) as u8 * 25;
-        painter.circle_filled(
-            to_screen(sx, sy),
-            (1.1 * scale).max(0.8),
-            Color32::from_rgba_unmultiplied(190, 205, 255, alpha),
-        );
+    let tick_u64 = sim.run.as_ref().map_or(0, |r| r.tick.0);
+    let tick_f = tick_u64 as f32 / 120.0;
+    let stage_slot = sim
+        .run
+        .as_ref()
+        .map_or(1u16, |r| (r.stage_index + 1) as u16);
+
+    let bg_drawn = if let Some(bg) = project.assets.background_for_stage(stage_slot).cloned()
+        && let Some((tid, uv)) = cache.resolve_background(ui.ctx(), &bg)
+    {
+        let scroll = (tick_f * 0.045) % 1.0;
+        let offset_y = scroll * pf_rect.height();
+        let tint = if spell_active {
+            Color32::from_rgb(195, 165, 225)
+        } else {
+            Color32::WHITE
+        };
+        let top_rect = pf_rect.translate(Vec2::new(0.0, offset_y - pf_rect.height()));
+        let bot_rect = pf_rect.translate(Vec2::new(0.0, offset_y));
+        painter.image(tid, top_rect, uv, tint);
+        painter.image(tid, bot_rect, uv, tint);
+        true
+    } else {
+        false
+    };
+
+    if !bg_drawn {
+        for idx in 0..36 {
+            let sx = ((idx * 173 + 53) % 720) as f32;
+            let sy = ((idx * 241 + 97) as f32 + tick_f * (24.0 + (idx % 4) as f32 * 14.0)) % 960.0;
+            let alpha = 40 + (idx % 5) as u8 * 25;
+            painter.circle_filled(
+                to_screen(sx, sy),
+                (1.1 * scale).max(0.8),
+                Color32::from_rgba_unmultiplied(190, 205, 255, alpha),
+            );
+        }
     }
 
-    // Draw simulation entities
+    // Draw simulation entities (real PNG sprites when assigned, clean procedural shapes otherwise)
     if let Some(run) = &sim.run {
-        // Pickups
+        let ctx = ui.ctx();
+        let pickup_tex = project
+            .assets
+            .sprite("pickup")
+            .and_then(|sp| cache.resolve_sprite(ctx, sp, tick_u64));
         for pos in &run.pickups.position {
             let [px, py] = pos.to_f32();
-            draw_diamond(&painter, to_screen(px, py), (5.5 * scale).max(2.2), Color32::from_rgb(255, 218, 110));
+            let c = to_screen(px, py);
+            if let Some((tid, uv)) = pickup_tex {
+                let half = (9.0 * scale).max(4.0);
+                painter.image(tid, Rect::from_center_size(c, Vec2::splat(half * 2.0)), uv, Color32::WHITE);
+            } else {
+                draw_diamond(&painter, c, (5.5 * scale).max(2.2), Color32::from_rgb(255, 218, 110));
+            }
         }
 
         // Enemies
@@ -247,15 +286,28 @@ pub fn show_preview_panel(
             let [ex, ey] = e.position.to_f32();
             let c = to_screen(ex, ey);
             let r = (e.kind.radius as f32 * scale).max(4.0);
-            let col = if e.hit_flash < 3 {
-                Color32::WHITE
-            } else if e.kind.id % 2 == 0 {
-                Color32::from_rgb(95, 220, 255)
+            let key = format!("enemy.{}", e.kind.name);
+            if let Some(sp) = project.assets.sprite(&key)
+                && let Some((tid, uv)) = cache.resolve_sprite(ctx, sp, tick_u64)
+            {
+                let half = (r * 1.65).max(8.0);
+                let tint = if e.hit_flash < 3 {
+                    Color32::from_rgb(255, 210, 210)
+                } else {
+                    Color32::WHITE
+                };
+                painter.image(tid, Rect::from_center_size(c, Vec2::splat(half * 2.0)), uv, tint);
             } else {
-                Color32::from_rgb(255, 115, 165)
-            };
-            painter.circle_filled(c, r, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 190));
-            painter.circle_stroke(c, r * 1.15, Stroke::new(1.5, col));
+                let col = if e.hit_flash < 3 {
+                    Color32::WHITE
+                } else if e.kind.id % 2 == 0 {
+                    Color32::from_rgb(95, 220, 255)
+                } else {
+                    Color32::from_rgb(255, 115, 165)
+                };
+                painter.circle_filled(c, r, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 190));
+                painter.circle_stroke(c, r * 1.15, Stroke::new(1.5, col));
+            }
         }
 
         // Boss
@@ -265,8 +317,17 @@ pub fn show_preview_panel(
             let r = (boss.def.radius.to_f32() * scale).max(8.0);
             let ring_col = Color32::from_rgba_unmultiplied(255, 215, 115, 130);
             painter.circle_stroke(c, r * 1.65, Stroke::new(2.0, ring_col));
-            painter.circle_filled(c, r, Color32::from_rgb(255, 195, 95));
-            painter.circle_filled(c, r * 0.45, Color32::WHITE);
+
+            let key = format!("boss.{}", boss.def.name);
+            if let Some(sp) = project.assets.sprite(&key)
+                && let Some((tid, uv)) = cache.resolve_sprite(ctx, sp, tick_u64)
+            {
+                let half = (r * 1.55).max(14.0);
+                painter.image(tid, Rect::from_center_size(c, Vec2::splat(half * 2.0)), uv, Color32::WHITE);
+            } else {
+                painter.circle_filled(c, r, Color32::from_rgb(255, 195, 95));
+                painter.circle_filled(c, r * 0.45, Color32::WHITE);
+            }
 
             // Top Boss HP bar & Spell Name
             let phase = boss.current_phase();
@@ -301,17 +362,31 @@ pub fn show_preview_panel(
         }
 
         // Player shots
+        let shot_tex = project
+            .assets
+            .sprite("shot")
+            .and_then(|sp| cache.resolve_sprite(ctx, sp, tick_u64));
         for i in 0..run.shots.len() {
             let [sx, sy] = run.shots.positions()[i].to_f32();
             let c = to_screen(sx, sy);
-            painter.circle_filled(
-                c,
-                (run.shots.radii()[i].to_f32() * scale * 0.75).max(1.8),
-                Color32::from_rgba_unmultiplied(110, 235, 255, 165),
-            );
+            if let Some((tid, uv)) = shot_tex {
+                let half = (run.shots.radii()[i].to_f32() * scale * 2.2).max(4.0);
+                painter.image(
+                    tid,
+                    Rect::from_center_size(c, Vec2::splat(half * 2.0)),
+                    uv,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+                );
+            } else {
+                painter.circle_filled(
+                    c,
+                    (run.shots.radii()[i].to_f32() * scale * 0.75).max(1.8),
+                    Color32::from_rgba_unmultiplied(110, 235, 255, 165),
+                );
+            }
         }
 
-        // Player ship + hitbox + graze radius
+        // Player ship + satellites + hitbox + graze radius
         if run.ending() != Some(Outcome::GameOver) {
             let [px, py] = run.player.position.to_f32();
             let c = to_screen(px, py);
@@ -324,16 +399,48 @@ pub fn show_preview_panel(
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 210, 255, 70)),
                 );
             }
+            let opt_tex = project
+                .assets
+                .sprite("option")
+                .and_then(|sp| cache.resolve_sprite(ctx, sp, tick_u64));
             for offset in run.rules.gameplay.satellites(run.player.focused, run.score.items) {
                 let [dx, dy] = offset.to_f32();
-                draw_diamond(&painter, to_screen(px + dx, py + dy), (6.0 * scale).max(2.5), Color32::from_rgb(100, 230, 255));
+                let sc = to_screen(px + dx, py + dy);
+                if let Some((tid, uv)) = opt_tex {
+                    let half = (11.0 * scale).max(5.0);
+                    painter.image(tid, Rect::from_center_size(sc, Vec2::splat(half * 2.0)), uv, Color32::WHITE);
+                } else {
+                    draw_diamond(&painter, sc, (6.0 * scale).max(2.5), Color32::from_rgb(100, 230, 255));
+                }
             }
-            draw_diamond(&painter, c, (12.0 * scale).max(5.0), Color32::from_rgb(228, 232, 255));
+            let dir = (run.player.position.x - run.player.previous_position.x).raw();
+            let player_slot = if run.player.focused && project.assets.sprite("player.focused").is_some() {
+                "player.focused"
+            } else if dir < 0 && project.assets.sprite("player.left").is_some() {
+                "player.left"
+            } else if dir > 0 && project.assets.sprite("player.right").is_some() {
+                "player.right"
+            } else {
+                "player"
+            };
+            if let Some(sp) = project.assets.sprite(player_slot)
+                && let Some((tid, uv)) = cache.resolve_sprite(ctx, sp, tick_u64)
+            {
+                let half = (f32::from(run.rules.gameplay.player.size.unwrap_or(64)) * 0.5 * scale).max(12.0);
+                painter.image(tid, Rect::from_center_size(c, Vec2::splat(half * 2.0)), uv, Color32::WHITE);
+            } else {
+                draw_diamond(&painter, c, (12.0 * scale).max(5.0), Color32::from_rgb(228, 232, 255));
+            }
             painter.circle_filled(c, hit_r, Color32::from_rgb(255, 88, 128));
             painter.circle_stroke(c, hit_r, Stroke::new(1.0, Color32::WHITE));
         }
 
         // Enemy bullets
+        let bullet_texs = [
+            project.assets.sprite("star").and_then(|sp| cache.resolve_sprite(ctx, sp, tick_u64)),
+            project.assets.sprite("blue_orb").and_then(|sp| cache.resolve_sprite(ctx, sp, tick_u64)),
+            project.assets.sprite("pearl").and_then(|sp| cache.resolve_sprite(ctx, sp, tick_u64)),
+        ];
         let b = &run.bullets;
         let positions = b.positions();
         let radii = b.radii();
@@ -342,31 +449,69 @@ pub fn show_preview_panel(
             let [bx, by] = positions[i].to_f32();
             let c = to_screen(bx, by);
             let r = (radii[i].to_f32() * scale * 1.15).max(2.2);
-            let (outer, core) = match sprites[i].0 {
-                0 => (Color32::from_rgb(255, 95, 165), Color32::from_rgb(255, 235, 245)),
-                1 => (Color32::from_rgb(75, 205, 255), Color32::from_rgb(235, 250, 255)),
-                _ => (Color32::from_rgb(255, 205, 90), Color32::WHITE),
-            };
-            painter.circle_filled(c, r, outer);
-            if r >= 3.2 {
-                painter.circle_filled(c, r * 0.48, core);
+            let slot_idx = usize::from(sprites[i].0).min(2);
+            if let Some((tid, uv)) = bullet_texs[slot_idx] {
+                let half = (r * 1.55).max(3.5);
+                painter.image(tid, Rect::from_center_size(c, Vec2::splat(half * 2.0)), uv, Color32::WHITE);
+            } else {
+                let (outer, core) = match sprites[i].0 {
+                    0 => (Color32::from_rgb(255, 95, 165), Color32::from_rgb(255, 235, 245)),
+                    1 => (Color32::from_rgb(75, 205, 255), Color32::from_rgb(235, 250, 255)),
+                    _ => (Color32::from_rgb(255, 205, 90), Color32::WHITE),
+                };
+                painter.circle_filled(c, r, outer);
+                if r >= 3.2 {
+                    painter.circle_filled(c, r * 0.48, core);
+                }
             }
         }
 
-        // Dialogue overlay
+        // Dialogue overlay with real speaker/listener portraits!
         if let Some(dlg) = &run.dialogue {
             let box_rect = Rect::from_min_max(
                 Pos2::new(pf_rect.min.x + 12.0, pf_rect.max.y - 84.0),
                 Pos2::new(pf_rect.max.x - 12.0, pf_rect.max.y - 12.0),
             );
-            painter.rect_filled(box_rect, 6.0, Color32::from_rgba_unmultiplied(16, 18, 32, 230));
+            let line = dlg.line();
+            let p_size = (110.0 * scale * 1.4).clamp(64.0, 128.0);
+            let draw_portrait = |cache: &mut AssetCache, speaker: &str, explicit: Option<&str>, right: bool, dim: bool| {
+                let file = explicit
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| project.assets.portrait_for(speaker));
+                if let Some(f) = file
+                    && let Some(tex) = cache.get_texture(ctx, f, false)
+                {
+                    let x = if right {
+                        box_rect.max.x - p_size - 6.0
+                    } else {
+                        box_rect.min.x + 6.0
+                    };
+                    let prect = Rect::from_min_size(Pos2::new(x, box_rect.min.y - p_size + 10.0), Vec2::splat(p_size));
+                    let tint = if dim {
+                        Color32::from_rgba_unmultiplied(150, 150, 175, 195)
+                    } else {
+                        Color32::WHITE
+                    };
+                    painter.image(
+                        tex.handle.id(),
+                        prect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        tint,
+                    );
+                }
+            };
+            if let Some(other) = dlg.listener() {
+                draw_portrait(cache, &other.speaker, other.portrait.as_deref(), other.right, true);
+            }
+            draw_portrait(cache, &line.speaker, line.portrait.as_deref(), line.right, false);
+
+            painter.rect_filled(box_rect, 6.0, Color32::from_rgba_unmultiplied(16, 18, 32, 232));
             painter.rect_stroke(
                 box_rect,
                 6.0,
                 Stroke::new(1.4, Color32::from_rgb(130, 145, 210)),
                 StrokeKind::Inside,
             );
-            let line = dlg.line();
             painter.text(
                 Pos2::new(box_rect.min.x + 10.0, box_rect.min.y + 8.0),
                 Align2::LEFT_TOP,

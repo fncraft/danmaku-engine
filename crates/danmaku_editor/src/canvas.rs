@@ -130,7 +130,7 @@ pub fn visible_node_set(view: EditorView, project: &DiagramProject) -> BTreeSet<
     match view {
         EditorView::Stage(sid) => project.nodes_in_stage(sid),
         EditorView::Pattern(pid) => project.nodes_in_pattern(pid),
-        EditorView::Setup => BTreeSet::new(),
+        EditorView::Setup | EditorView::Assets => BTreeSet::new(),
         EditorView::Overview => project
             .nodes
             .values()

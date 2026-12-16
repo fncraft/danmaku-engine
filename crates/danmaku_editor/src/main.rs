@@ -1,9 +1,12 @@
 //! Danmaku Studio — clean, focused `egui` visual diagram studio for `danmaku-engine`.
 
 use anyhow::{Context, Result};
+use danmaku_editor::assets_cache::AssetCache;
+use danmaku_editor::assets_panel::{AssetsUiState, show_assets_panel};
 use danmaku_editor::canvas::{CanvasState, show_canvas};
 use danmaku_editor::compile::{
-    CompileReport, compile_project, export_pattern_json, import_campaign_json, import_pattern_json,
+    CompileReport, compile_project_with_dir, export_pattern_json, import_campaign_json,
+    import_pattern_json,
 };
 use danmaku_editor::inspector::show_inspector;
 use danmaku_editor::model::*;
@@ -26,6 +29,8 @@ struct StudioApp {
     canvas: CanvasState,
     preview_state: PreviewState,
     setup_state: SetupUiState,
+    assets_state: AssetsUiState,
+    asset_cache: AssetCache,
     view: EditorView,
     undo_stack: Vec<DiagramProject>,
     redo_stack: Vec<DiagramProject>,
@@ -39,8 +44,8 @@ struct StudioApp {
 }
 
 impl StudioApp {
-    fn new(project: DiagramProject, path: Option<PathBuf>) -> Self {
-        let report = compile_project(&project);
+    fn new(project: DiagramProject, path: Option<PathBuf>, project_dir: Option<PathBuf>) -> Self {
+        let report = compile_project_with_dir(&project, project_dir.as_deref());
         let initial_view = project
             .stage_nodes_ordered()
             .first()
@@ -54,6 +59,9 @@ impl StudioApp {
                     .map(EditorView::Pattern)
             })
             .unwrap_or(EditorView::Setup);
+
+        let mut asset_cache = AssetCache::default();
+        asset_cache.set_project_dir(project_dir);
 
         let mut sim = LiveSim::default();
         sim.rebuild(&project, &report, None);
@@ -69,6 +77,8 @@ impl StudioApp {
             canvas: CanvasState::default(),
             preview_state,
             setup_state: SetupUiState::initial(),
+            assets_state: AssetsUiState::default(),
+            asset_cache,
             view: initial_view,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -102,7 +112,7 @@ impl StudioApp {
                     self.sim.rebuild(&self.project, &self.report, None);
                 }
             }
-            EditorView::Setup | EditorView::Overview => {}
+            EditorView::Setup | EditorView::Assets | EditorView::Overview => {}
         }
     }
 
@@ -110,7 +120,7 @@ impl StudioApp {
         let valid = match self.view {
             EditorView::Stage(id) => self.project.nodes.contains_key(&id),
             EditorView::Pattern(id) => self.project.nodes.contains_key(&id),
-            EditorView::Setup | EditorView::Overview => true,
+            EditorView::Setup | EditorView::Assets | EditorView::Overview => true,
         };
         if !valid {
             self.view = self
@@ -191,7 +201,7 @@ impl StudioApp {
         if mark_dirty {
             self.dirty = true;
         }
-        self.report = compile_project(&self.project);
+        self.report = compile_project_with_dir(&self.project, self.asset_cache.project_dir.as_deref());
         if self.auto_reload {
             let pat = self.active_pattern_id();
             self.sim.rebuild(&self.project, &self.report, pat);
@@ -202,10 +212,17 @@ impl StudioApp {
         self.toast = Some((msg.into(), is_err));
     }
 
-    fn load_project(&mut self, project: DiagramProject, path: Option<PathBuf>, label: &str) {
+    fn load_project(
+        &mut self,
+        project: DiagramProject,
+        path: Option<PathBuf>,
+        project_dir: Option<PathBuf>,
+        label: &str,
+    ) {
         self.push_undo();
         self.project = project;
         self.current_path = path;
+        self.asset_cache.set_project_dir(project_dir);
         self.dirty = false;
         self.canvas.selected_nodes.clear();
         self.canvas.selected_edge = None;
@@ -246,8 +263,9 @@ impl StudioApp {
     }
 
     fn open_any_file(&mut self, path: PathBuf) {
+        let dir = path.parent().map(Path::to_path_buf);
         match load_file_as_project(&path) {
-            Ok((proj, graph_path, label)) => self.load_project(proj, graph_path, &label),
+            Ok((proj, graph_path, label)) => self.load_project(proj, graph_path, dir, &label),
             Err(e) => self.set_toast(format!("Open failed: {e:#}"), true),
         }
     }
@@ -345,6 +363,7 @@ impl eframe::App for StudioApp {
                         self.load_project(
                             DiagramProject::starter_demo(),
                             None,
+                            None,
                             "Loaded Full Game Starter",
                         );
                         ui.close();
@@ -352,6 +371,7 @@ impl eframe::App for StudioApp {
                     if ui.button("New: Pattern Sandbox").clicked() {
                         self.load_project(
                             DiagramProject::pattern_sandbox(),
+                            None,
                             None,
                             "Loaded Pattern Sandbox",
                         );
@@ -367,7 +387,7 @@ impl eframe::App for StudioApp {
                         let end = p.add_node([340.0, 40.0], NodeKind::StageEnd);
                         p.connect_raw(st, 0, end, 0);
                         p.auto_layout();
-                        self.load_project(p, None, "Created Blank Game");
+                        self.load_project(p, None, None, "Created Blank Game");
                         ui.close();
                     }
                     ui.separator();
@@ -446,7 +466,9 @@ impl eframe::App for StudioApp {
                 if ui.button("Redo").on_hover_text("Cmd/Ctrl+Shift+Z").clicked() {
                     self.redo();
                 }
-                if self.view != EditorView::Setup && ui.button("Tidy Layout").clicked() {
+                if !matches!(self.view, EditorView::Setup | EditorView::Assets)
+                    && ui.button("Tidy Layout").clicked()
+                {
                     self.push_undo();
                     match self.view {
                         EditorView::Stage(sid) => {
@@ -565,6 +587,23 @@ impl eframe::App for StudioApp {
                         .clicked()
                     {
                         requested_view = Some(EditorView::Setup);
+                    }
+                    let art_count = self.project.assets.sprites.len()
+                        + self.project.assets.backgrounds.len()
+                        + self.project.assets.cast.len();
+                    let art_label = if art_count > 0 {
+                        format!("🎨 Assets & Art ({art_count})")
+                    } else {
+                        "🎨 Assets & Art".into()
+                    };
+                    if ui
+                        .selectable_label(
+                            self.view == EditorView::Assets,
+                            RichText::new(art_label).strong(),
+                        )
+                        .clicked()
+                    {
+                        requested_view = Some(EditorView::Assets);
                     }
                     ui.add_space(8.0);
 
@@ -690,6 +729,7 @@ impl eframe::App for StudioApp {
                     &self.report,
                     &mut self.sim,
                     &mut self.preview_state,
+                    &mut self.asset_cache,
                     self.canvas.primary_selected(),
                     active_pat,
                 ));
@@ -704,8 +744,8 @@ impl eframe::App for StudioApp {
             }
         }
 
-        // 5. Contextual Node Inspector (shown whenever in a diagram view, hidden in Setup dashboard)
-        if self.view != EditorView::Setup {
+        // 5. Contextual Node Inspector (shown whenever in a diagram view, hidden in Setup/Assets dashboards)
+        if !matches!(self.view, EditorView::Setup | EditorView::Assets) {
             let primary_selected = self.canvas.primary_selected();
             let before_inspector = self.project.clone();
             let mut inspector_action = None;
@@ -786,7 +826,7 @@ impl eframe::App for StudioApp {
             }
         }
 
-        // 6. Center Workspace: either clean Setup & Cast Dashboard OR Focused Visual Diagram Canvas!
+        // 6. Center Workspace: Setup Dashboard, Assets Studio, OR Focused Visual Diagram Canvas!
         if self.view == EditorView::Setup {
             let before_setup = self.project.clone();
             let mut setup_act = None;
@@ -807,6 +847,30 @@ impl eframe::App for StudioApp {
                 }
                 if let Some(pid) = act.jump_to_pattern {
                     self.switch_view(EditorView::Pattern(pid));
+                }
+            }
+        } else if self.view == EditorView::Assets {
+            let before_assets = self.project.clone();
+            let mut assets_act = None;
+            egui::CentralPanel::default().show(ui, |ui| {
+                assets_act = Some(show_assets_panel(
+                    ui,
+                    &mut self.project,
+                    &mut self.asset_cache,
+                    &mut self.assets_state,
+                ));
+            });
+            if let Some(act) = assets_act {
+                if let Some(dir) = act.set_project_dir {
+                    self.asset_cache.set_project_dir(Some(dir));
+                    self.recompile(false);
+                }
+                if act.mutated {
+                    if before_assets != self.project {
+                        self.undo_stack.push(before_assets);
+                        self.redo_stack.clear();
+                    }
+                    self.recompile(true);
                 }
             }
         } else {
@@ -870,7 +934,7 @@ impl eframe::App for StudioApp {
                         );
                         ui.weak("(Hover or select any node to inspect its connections without clutter)");
                     }
-                    EditorView::Setup => {}
+                    EditorView::Setup | EditorView::Assets => {}
                 });
             });
 
@@ -955,9 +1019,11 @@ fn launch_in_engine(lua_source: &str) -> Result<String> {
 fn main() -> Result<()> {
     let mut initial_project = DiagramProject::starter_demo();
     let mut initial_path = None;
+    let mut initial_dir = None;
 
     if let Some(arg) = std::env::args().nth(1) {
         let p = PathBuf::from(arg);
+        initial_dir = p.parent().map(Path::to_path_buf);
         let (proj, gp, _) = load_file_as_project(&p)?;
         initial_project = proj;
         initial_path = gp;
@@ -976,7 +1042,11 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(StudioApp::new(initial_project, initial_path)))
+            Ok(Box::new(StudioApp::new(
+                initial_project,
+                initial_path,
+                initial_dir,
+            )))
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))

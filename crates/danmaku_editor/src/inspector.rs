@@ -919,6 +919,10 @@ pub fn show_inspector(
                         });
                         changed |= ui.text_edit_multiline(&mut line.text).changed();
                         ui.horizontal(|ui| {
+                            ui.label("Portrait:");
+                            changed |= ui.text_edit_singleline(&mut line.portrait).changed();
+                        });
+                        ui.horizontal(|ui| {
                             ui.label("Speed (cps):");
                             changed |= ui.add(DragValue::new(&mut line.speed).range(0..=120)).changed();
                         });

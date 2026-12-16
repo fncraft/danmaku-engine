@@ -1,3 +1,5 @@
+pub mod assets_cache;
+pub mod assets_panel;
 pub mod canvas;
 pub mod compile;
 pub mod inspector;

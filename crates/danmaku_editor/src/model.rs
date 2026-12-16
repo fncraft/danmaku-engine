@@ -21,6 +21,8 @@ pub enum EditorView {
     Pattern(NodeId),
     /// Clean structured form for Game, Player, Weapons, Abilities, Reactions, Difficulties & Cast.
     Setup,
+    /// Visual Assets, Sprite & Animation Slicer, Stage Backgrounds, and Dialogue Portraits.
+    Assets,
     /// Optional bird's-eye overview of the whole campaign graph.
     Overview,
 }
@@ -1358,6 +1360,94 @@ impl Default for BossPhaseData {
 }
 
 // ---------------------------------------------------------------------------
+// Visual Assets, Sprites, Animations, Backgrounds & Portraits
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundAsset {
+    /// `0` = title screen cover, `1..` = stage 1, stage 2, ...
+    pub stage: u16,
+    pub file: String,
+    /// 1-based column inside a multi-column sheet.
+    pub column: u8,
+    pub columns: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpriteAsset {
+    /// Engine slot key: `"player"`, `"player.left"`, `"star"`, `"enemy.moth"`, `"boss.Mio"`, etc.
+    pub name: String,
+    /// Path relative to the game folder (e.g. `"motion.png"` or `"art/player.png"`).
+    pub file: String,
+    /// `1` = still image, `2..=64` = animated strip/row.
+    pub frames: u8,
+    /// Simulation ticks per animation frame (120 Hz).
+    pub ticks: u16,
+    /// Total rows in the sheet (1-based grid slicing).
+    pub rows: u8,
+    /// 1-based row index in the sheet.
+    pub row: u8,
+    /// Optional explicit `[x, y, w, h]` source rectangle (overrides grid slicing for frame 0).
+    pub custom_rect: Option<[u16; 4]>,
+    /// Optional explicit per-frame rectangles imported from raw JSON sprites.
+    #[serde(default)]
+    pub frame_rects: Vec<[u16; 4]>,
+    /// Target atlas cell size (1..=256).
+    pub pixels: u16,
+    /// `true` = nearest-neighbor (pixel art), `false` = smooth.
+    pub pixel_art: bool,
+}
+
+impl Default for SpriteAsset {
+    fn default() -> Self {
+        Self {
+            name: "player".into(),
+            file: String::new(),
+            frames: 1,
+            ticks: 10,
+            rows: 1,
+            row: 1,
+            custom_rect: None,
+            frame_rects: Vec::new(),
+            pixels: 48,
+            pixel_art: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CastAsset {
+    pub name: String,
+    pub portrait: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AssetManifest {
+    /// Optional `assets("art")` convention folder.
+    pub art_folder: Option<String>,
+    pub backgrounds: Vec<BackgroundAsset>,
+    pub sprites: Vec<SpriteAsset>,
+    pub cast: Vec<CastAsset>,
+}
+
+impl AssetManifest {
+    pub fn sprite(&self, name: &str) -> Option<&SpriteAsset> {
+        self.sprites.iter().find(|s| s.name == name)
+    }
+
+    pub fn background_for_stage(&self, stage: u16) -> Option<&BackgroundAsset> {
+        self.backgrounds.iter().find(|b| b.stage == stage)
+    }
+
+    pub fn portrait_for(&self, speaker: &str) -> Option<&str> {
+        self.cast
+            .iter()
+            .find(|c| c.name == speaker)
+            .map(|c| c.portrait.as_str())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Project container & graph helpers
 // ---------------------------------------------------------------------------
 
@@ -1368,6 +1458,8 @@ pub struct DiagramProject {
     pub next_edge_id: EdgeId,
     pub nodes: BTreeMap<NodeId, GraphNode>,
     pub edges: Vec<Edge>,
+    #[serde(default)]
+    pub assets: AssetManifest,
 }
 
 impl Default for DiagramProject {
@@ -1384,6 +1476,7 @@ impl DiagramProject {
             next_edge_id: 1,
             nodes: BTreeMap::new(),
             edges: Vec::new(),
+            assets: AssetManifest::default(),
         }
     }
 
