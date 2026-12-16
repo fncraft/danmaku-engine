@@ -103,6 +103,8 @@ Most things work out their own settings. Whenever you want something different, 
 | `animation("player", "walk.png", { frames = 4 })` | The picture is cut into four equal frames, shown for 10 ticks each. | `ticks`, `rows` and `row` for a multi-row sheet, or a list of frame rectangles |
 | `stage("Dusk", { background = "sky.png", music = "dusk.ogg" }, function() ... end)` | The art and music belong to this stage. | `background { stage = 1, file = ..., column = 1, columns = 3 }` and `music()` |
 | `say("Pip", "Hello!")` | The portrait is pip.png, portraits/pip.png or cast/pip.png. The hero, or else the first speaker, stands on the left and others on the right. A speaker keeps the options from their earlier lines. | `{ portrait = "faces/p.png", side = "right", speed = 40 }`. Use `portrait = false` for none. |
+| `game { hero = "Suzu" }` and `boss { name = "Mio", ... }` | The side panels show their portraits, found by name like dialogue portraits, even if they never speak. | `portrait = "faces/m.png"` or `portrait = false` on the boss, or set the portrait in dialogue |
+| `weapon { shots = 5, spread = 40, focus_spread = 6 }` | Five shots fanned over 40 degrees, 8 units apart, closing to 6 degrees while focused. | `gap`, `angle`, `x`, or one `weapon { ... }` per shot |
 | `wave("moth")` | The enemy enters from the top centre and stops at y = 160. | `x`, `y`, `to_x`, `to_y`. `x` also accepts `"left"`, `"center"` and `"right"`. |
 | `row("moth", { count = 4 })` | Four enemies spread evenly across the screen, 0.4 seconds apart. | `every`, and any `wave` option |
 | `enemy("moth", { pattern = "spin" })` | 10 health and a radius of 14. | `health`, `radius` |

@@ -120,7 +120,7 @@ fn compile_lua(name: &str, source: &str, root: Option<std::path::PathBuf>) -> Re
         let size = folder.as_deref().and_then(|root| png_size(root, &file));
         Ok((size.map(|s| s.0), size.map(|s| s.1)))
     })?;
-    let (env, rows): (Table, Table) = lua
+    let (env, rows, finish): (Table, Table, Function) = lua
         .load(include_str!("api.lua"))
         .set_name("=danmaku")
         .call((where_.clone(), log, image_size))?;
@@ -211,7 +211,9 @@ fn compile_lua(name: &str, source: &str, root: Option<std::path::PathBuf>) -> Re
             .set_environment(env.clone())
             .exec()
     };
-    run().map_err(|e| anyhow::anyhow!(errors::lua_message(&e, &globals)))?;
+    run()
+        .and_then(|()| finish.call::<()>(()))
+        .map_err(|e| anyhow::anyhow!(errors::lua_message(&e, &globals)))?;
     let data: Vec<serde_json::Value> = lua.from_value(mlua::Value::Table(rows))?;
     Ok(serde_json::to_string_pretty(&data)?)
 }
@@ -238,6 +240,11 @@ enum Command {
         w: u16,
         h: u16,
         pixels: Option<u8>,
+    },
+    /// A side-panel portrait for a name that may never speak.
+    Cast {
+        name: String,
+        portrait: String,
     },
     Game {
         hero: Option<String>,
@@ -489,6 +496,15 @@ impl Campaign {
                         out.sheets.len() <= 4,
                         "sprites can come from at most four image files. Put several sprites side by side in one image"
                     );
+                    continue;
+                }
+                Cast { name, portrait } => {
+                    ensure!(
+                        portrait.ends_with(".png"),
+                        "expected a .png portrait: {portrait}"
+                    );
+                    out.portraits.insert(portrait.clone());
+                    out.cast.entry(name).or_insert(portrait);
                     continue;
                 }
                 Game {
@@ -931,6 +947,27 @@ mod tests {
         };
         assert_eq!(boss.phases.len(), 1);
         assert_eq!(boss.phases[0].health, 400);
+    }
+
+    #[test]
+    fn side_panels_get_portraits_without_dialogue() {
+        let c = compile(
+            r#"
+            game { title = "T", hero = "Pip" }
+            weapon { shots = 5, spread = 40, focus_spread = 6 }
+            pattern("spin", function() spiral {} end)
+            stage("s", function()
+                boss { name = "Lux", pattern = "spin", portrait = "lux.png" }
+                boss { name = "Shy", pattern = "spin", portrait = false }
+            end)
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.cast.get("Lux").map(String::as_str), Some("lux.png"));
+        assert!(c.portraits.contains("lux.png"));
+        assert!(!c.cast.contains_key("Shy"));
+        let e = error_of("weapon { shots = 0 }\nstage('s', function() end)");
+        assert!(e.starts_with("test.lua:1: weapon(): `shots`"), "{e}");
     }
 
     #[test]

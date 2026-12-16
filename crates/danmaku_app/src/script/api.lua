@@ -106,13 +106,40 @@ local function define(op, fields, call, example)
     return emit(op, options(call, fields, example), call)
 end
 local hero
+-- Names that get a side-panel portrait: true means find it by name.
+local faces, portraits_for = {}, {}
 function env.game(t)
     t = options("game()", t, 'game { title = "My Game" }')
     hero = t.hero
     define("game", t, "game()", "")
 end
 function env.player(t) define("player", t, "player()", "player { lives = 3 }") end
-function env.weapon(t) define("weapon", t, "weapon()", "weapon { x = 0, angle = 0 }") end
+-- One emitter, or a fan of them with no angle arithmetic:
+--   weapon { shots = 5, spread = 40, focus_spread = 8 }
+-- `spread` is the full width in degrees, narrowing to `focus_spread` while
+-- focused. `gap` is the sideways distance between neighbouring shots.
+function env.weapon(t)
+    local example = "weapon { shots = 3, spread = 24 }"
+    t = options("weapon()", t, example)
+    if t.shots == nil then return define("weapon", t, "weapon()", example) end
+    local n = t.shots
+    check(math.type(n) == "integer" and n >= 1 and n <= 32,
+        "weapon(): `shots` is a whole number from 1 to 32")
+    local spread, focus = t.spread or 0, t.focus_spread
+    local gap = t.gap or 8
+    for i = 1, n do
+        local one = copy(t)
+        one.shots, one.spread, one.focus_spread, one.gap = nil, nil, nil, nil
+        local offset = n > 1 and (i - 1) / (n - 1) - 0.5 or 0
+        one.angle = (t.angle or 0) + offset * spread
+        one.x = (t.x or 0) + (i - (n + 1) / 2) * gap
+        if focus then
+            one.focus_angle = (t.angle or 0) + offset * focus
+            one.focus_x = (t.x or 0) + (i - (n + 1) / 2) * gap / 2
+        end
+        define("weapon", one, "weapon()", example)
+    end
+end
 
 -- Stage art. Written either way:
 --   background(1, "sky.png")
@@ -462,6 +489,18 @@ function env.boss(t)
             "boss() needs a list of phases, like boss { name = \"Keeper\", phases = { { pattern = \"spin\" } } }")
         for k, v in pairs(t) do if k ~= "phases" then info[k] = v end end
     end
+    -- The side panel shows a boss's portrait; see finish().
+    if type(info.name) == "string" then
+        local wanted = info.portrait
+        check(wanted == nil or wanted == false or type(wanted) == "string",
+            "boss(): `portrait` is a picture file in quotes, or false for none")
+        if portraits_for[info.name] == nil then
+            faces[#faces + 1] = info.name
+            portraits_for[info.name] = true
+        end
+        if wanted ~= nil then portraits_for[info.name] = wanted end
+    end
+    info.portrait = nil
     emit("boss", info, "boss()")
     for i, phase in ipairs(phases) do
         phase = copy(options("boss phase " .. i, phase, '{ pattern = "spin" }'))
@@ -469,4 +508,24 @@ function env.boss(t)
         emit("phase", phase, "boss phase " .. i)
     end
 end
-return env, commands
+
+-- After the script has run: give the hero and every boss a side-panel
+-- portrait, found by name, unless dialogue already gave them one. Rows go
+-- first, where definitions belong.
+local function finish()
+    if hero and portraits_for[hero] == nil then
+        table.insert(faces, 1, hero)
+        portraits_for[hero] = true
+    end
+    for i = #faces, 1, -1 do
+        local who = faces[i]
+        -- A portrait set in dialogue (even `false`) wins.
+        local spoken = voices[who] and voices[who].portrait ~= nil
+        local file = portraits_for[who]
+        if file == true then file = find_portrait(who) end
+        if not spoken and file then
+            table.insert(commands, 1, { op = "cast", name = who, portrait = file })
+        end
+    end
+end
+return env, commands, finish

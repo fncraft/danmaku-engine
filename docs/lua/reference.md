@@ -55,6 +55,8 @@ The playfield measures **720 × 960**. The origin is at the upper left. Positive
 | `speed` | 1500 | Shot speed, 1–3000 |
 | `radius` | 6 | Collision radius, 1–32 |
 
+`weapon { shots = 5, spread = 40, focus_spread = 6 }` adds a fan of emitters in one call. `spread` is the full width in degrees (default 0), `focus_spread` the width while focused (default: unchanged) and `gap` the sideways distance between neighbouring shots (default 8). Other fields apply to every shot, with `angle` and `x` moving the whole fan.
+
 Each hit deals one damage. Use `player.shot_interval` in the player options to set the cadence for all emitters.
 
 ## on
@@ -180,6 +182,7 @@ Enemies fire while on screen and above y = 640. An enemy that spawns outside the
 | `x`, `y` | 360, 220 | Home position |
 | `radius` | 32 | Collision radius, 1–255 |
 | `phases` | One phase from the boss fields | At least one phase table |
+| `portrait` | Found by name | Side-panel portrait when the boss has none from dialogue. `false` for none. |
 
 | Phase field | Default | Meaning |
 |---|---|---|
